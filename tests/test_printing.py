@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from unittest.mock import MagicMock
 from urllib.parse import urlencode
 
 import pytest
@@ -15,6 +16,7 @@ from PIL import Image
 from pypdf import PdfReader, PdfWriter
 
 import app as application
+import embedded_document
 from print_backend import PrintBackendError, prepare_image_pdf
 
 
@@ -163,6 +165,92 @@ def test_text_formats(service, extension, source):
         assert "#" not in text
 
 
+@pytest.mark.parametrize("filename", ["share.txt", "upload"])
+def test_direct_print_recognizes_pdf_by_header(service, filename):
+    client, backend, queue = service
+    writer = PdfWriter()
+    writer.add_blank_page(width=595, height=842)
+    stream = io.BytesIO()
+    writer.write(stream)
+    response = client.post("/print", files={"file": (filename, stream.getvalue(), "text/plain")})
+    assert response.status_code == 202, response.text
+    (job_id,) = queue.job_ids
+    job = application.jobs.get(job_id)
+    assert job.stored_path.suffix == ".pdf"
+    assert job.stored_path.read_bytes() == stream.getvalue()
+    application.process_print_job(job_id)
+    assert backend.printed[0][0] == ".pdf"
+
+
+def test_direct_print_safari_pdf(service, monkeypatch):
+    client, backend, queue = service
+    monkeypatch.setattr(application, "FETCH_EMBEDDED_PDF", True)
+    page = b'''<html><head><style>body { margin: 0; }</style></head>
+        <body><embed name="plugin" src="https://example.org/doc?a=1&amp;b=2"
+        type="application/pdf"><div><style>.hidden {display:none}</style></div></body></html>'''
+    writer = PdfWriter()
+    writer.add_blank_page(width=595, height=842)
+    stream = io.BytesIO()
+    writer.write(stream)
+    pdf = stream.getvalue()
+    network = MagicMock()
+    network.getaddrinfo.return_value = [(2, 1, 6, "", ("93.184.216.34", 443))]
+    monkeypatch.setattr(embedded_document, "socket", network)
+    raw = network.socket.return_value
+    context = MagicMock()
+    monkeypatch.setattr(embedded_document, "ssl", MagicMock(create_default_context=lambda: context))
+    tls = context.wrap_socket.return_value
+    tls.makefile.return_value = io.BytesIO(
+        f"HTTP/1.1 200 OK\r\nContent-Length: {len(pdf)}\r\n\r\n".encode() + pdf
+    )
+    response = client.post("/print", files={"file": ("share.html", page, "text/html")})
+    assert response.status_code == 202, response.text
+    raw.connect.assert_called_once_with(("93.184.216.34", 443))
+    context.wrap_socket.assert_called_once_with(raw, server_hostname="example.org")
+    assert b"GET /doc?a=1&b=2 HTTP/1.1" in tls.sendall.call_args.args[0]
+    (job_id,) = queue.job_ids
+    assert application.jobs.get(job_id).stored_path.read_bytes() == pdf
+    application.process_print_job(job_id)
+    assert backend.printed[0][0] == ".pdf"
+
+
+def test_direct_print_blocks_private_pdf_and_respects_disabled_fallback(service, monkeypatch):
+    client, _, queue = service
+    page = b'<embed type="application/pdf" src="https://127.0.0.1/doc">'
+    files = {"file": ("share.html", page)}
+    monkeypatch.setattr(application, "FETCH_EMBEDDED_PDF", True)
+    assert client.post("/print", files=files).status_code == 400
+    assert not queue.job_ids
+    assert not list(application.UPLOAD_DIR.glob("*_share.pdf"))
+    monkeypatch.setattr(application, "FETCH_EMBEDDED_PDF", False)
+    assert client.post("/print", files=files).status_code == 202
+    assert application.jobs.get(queue.job_ids[0]).stored_path.read_bytes() == page
+
+
+def test_url_type_policy_only_affects_embedded_documents(service, monkeypatch):
+    client, _, queue = service
+    monkeypatch.setenv("WEBPRINTER_URL_ALLOWED_TYPES", "txt")
+    monkeypatch.setattr(application, "URL_POLICY", embedded_document.URLPolicy.from_env())
+    monkeypatch.setattr(application, "FETCH_EMBEDDED_PDF", True)
+    request = MagicMock(return_value=None)
+    monkeypatch.setattr(embedded_document, "_request", request)
+    page = b'<embed type="image/png" src="https://example.org/doc">'
+    assert client.post("/print", files={"file": ("share.html", page)}).status_code == 400
+    request.assert_not_called()
+    assert client.post("/print", files={"file": ("photo.png", png_bytes())}).status_code == 202
+    assert len(queue.job_ids) == 1
+
+    def fetch(url, extension, policy, destination):
+        destination.write(b"Printed text")
+
+    monkeypatch.setattr(embedded_document, "_request", fetch)
+    page = b'<embed src="https://example.org/doc.txt?key=1">'
+    assert client.post("/print", files={"file": ("share.html", page)}).status_code == 202
+    job = application.jobs.get(queue.job_ids[-1])
+    assert job.filename == "share.txt"
+    assert job.stored_path.read_bytes() == b"Printed text"
+
+
 def test_direct_print_image_options(service):
     client, backend, queue = service
     response = client.post(
@@ -187,6 +275,7 @@ def test_direct_print_image_options(service):
     ("file.zip", b"unsupported", {}),
     ("bad.pdf", b"invalid", {}),
     ("locked.pdf", encrypted_pdf(), {}),
+    ("locked.txt", encrypted_pdf(), {}),
 ])
 def test_direct_print_rejects_invalid_input_without_leftovers(service, filename, content, options):
     client, _, queue = service

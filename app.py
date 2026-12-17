@@ -26,6 +26,7 @@ from fastapi.templating import Jinja2Templates
 from pypdf import PdfReader, PdfWriter
 
 from archive_storage import ArchiveConfig, ArchiveManager
+from embedded_document import MIME_TYPES, URLPolicy, download_document, viewer_document
 from upload_storage import UPLOAD_DIR, UploadRegistry, UploadedFileEntry
 
 from print_backend import (
@@ -47,6 +48,8 @@ IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".
 TEXT_EXTENSIONS = {".txt", ".md", ".html", ".htm"}
 ALLOWED_EXTENSIONS = IMAGE_EXTENSIONS | TEXT_EXTENSIONS | {".pdf"}
 MAX_BATCH_FILES = 50
+FETCH_EMBEDDED_PDF = os.getenv("WEBPRINTER_FETCH_EMBEDDED_PDF", "true").lower() == "true"
+URL_POLICY = URLPolicy.from_env()
 UPLOAD_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{8,64}$")
 TERMINAL_STATUSES = {"completed", "failed"}
 STATUS_LABELS = {
@@ -121,6 +124,11 @@ app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="stat
 COOKIE_NAME = "webprinter_session"
 COOKIE_MAX_AGE = 30 * 24 * 60 * 60
 logger = logging.getLogger("webprinter")
+DEBUG_UPLOADS = os.getenv("WEBPRINTER_DEBUG", "").lower() in {"1", "true", "yes", "on"}
+if DEBUG_UPLOADS:
+    logger.setLevel(logging.DEBUG)
+    logger.addHandler(logging.StreamHandler())
+    logger.propagate = False
 jobs = JobRegistry()
 uploads = UploadRegistry()
 archive_config = ArchiveConfig.from_env()
@@ -422,6 +430,7 @@ def _queue_jobs(
                 message="File in attesa di stampa.",
             )
             jobs.create(job)
+            logger.debug("Queuing job=%s upload=%s printer=%r format=%s", job.id, entry.id, printer, prepared.suffix)
             try:
                 executor.submit(process_print_job, job.id)
             except RuntimeError as exc:
@@ -660,6 +669,7 @@ def process_print_job(job_id: str) -> None:
             options=options,
             progress=progress,
         )
+        logger.debug("Print backend returned job=%s printer_job_id=%r", job_id, printer_job_id)
         jobs.update(
             job_id,
             status="completed",
@@ -784,17 +794,46 @@ def _validate_image_mode(image_mode: str) -> str:
 
 def _stage_document(request: Request, file: UploadFile, upload_id: str) -> None:
     """Stream a complete multipart file into the existing upload registry."""
-    filename = _validate_filename(file.filename or "")
+    # Multipart clients may send a PDF with a generic or text filename.
+    name = Path((file.filename or "").strip())
+    is_pdf = file.file.read(5) == b"%PDF-"
+    file.file.seek(0)
+    logger.debug(
+        "Direct upload=%s extension=%r mime=%.100r bytes=%s pdf_header=%s",
+        upload_id, name.suffix[:20], file.content_type, file.size, is_pdf,
+    )
+    if is_pdf and name.suffix.lower() != ".pdf":
+        name = name.with_suffix(".pdf") if name.name else Path("document.pdf")
+    filename = _validate_filename(name.name)
+    if DEBUG_UPLOADS and Path(filename).suffix.lower() in TEXT_EXTENSIONS:
+        preview = file.file.read(8192)
+        file.file.seek(0)
+        logger.debug(
+            "Direct upload=%s first_bytes=%d content=%r",
+            upload_id, len(preview), preview.decode("utf-8-sig", errors="replace"),
+        )
+    embedded = None
+    mime_type = "application/pdf" if is_pdf else file.content_type or "application/octet-stream"
+    if FETCH_EMBEDDED_PDF and Path(filename).suffix.lower() in {".html", ".htm"}:
+        embedded = viewer_document(file.file, URL_POLICY)
+        if embedded:
+            url, extension = embedded
+            filename = str(Path(filename).with_suffix(f".{extension}"))
+            mime_type = MIME_TYPES[extension]
+            logger.debug("Direct upload=%s downloading embedded %s", upload_id, extension)
     safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", filename)
     path = UPLOAD_DIR / f"{upload_id}_{safe_name}"
     try:
-        with path.open("wb") as destination:
-            shutil.copyfileobj(file.file, destination)
+        with path.open("w+b") as destination:
+            if embedded:
+                download_document(url, extension, destination, URL_POLICY)
+            else:
+                shutil.copyfileobj(file.file, destination)
         entry = UploadedFileEntry(
             id=upload_id,
             session_id=request.state.session_id,
             filename=filename,
-            mime_type=file.content_type or "application/octet-stream",
+            mime_type=mime_type,
             temp_path=path,
             stored_path=path,
             total_chunks=1,

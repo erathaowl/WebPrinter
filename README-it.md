@@ -145,6 +145,40 @@ Seleziona **un solo file** o una foto, anche HEIC, poi tocca **Condividi → Sta
 
 Il comando usa l’impostazione di archiviazione predefinita del server. Per i PDF protetti da password usa l’interfaccia web.
 
+#### PDF aperti in Safari
+
+Safari può condividere la pagina HTML del visualizzatore anziché il PDF. Per i link diretti ai PDF crea una variante del comando precedente:
+
+1. Duplica il comando, chiamalo **Stampa PDF da Safari** e seleziona solo **URL** come tipo di input. Da Safari condividi il **link** al PDF, non una copia della pagina web.
+2. Prima dell’URL di WebPrinter, aggiungi **Ottieni contenuti dell’URL** con **Input comando rapido** come URL e metodo **GET**. Salva il risultato con **Imposta variabile** → `Documento`.
+3. Per la prima prova aggiungi **Visualizzazione rapida** di `Documento`: verifica che sia il PDF e non una pagina di accesso. Se richiede autenticazione, salva il PDF nell’app File e usa il comando originale.
+4. Mantieni l’URL del server e la seconda azione **Ottieni contenuti dell’URL** (`POST`, **Modulo**). Nel campo `file` di tipo **File** scegli `Documento`, non **Input comando rapido** né l’URL. Mostra il risultato della **POST**.
+
+### Download di documenti incorporati via URL
+
+Se `POST /print` riceve un file HTML senza testo visibile e con un solo elemento `<embed type="application/pdf" src="https://…">`, WebPrinter può scaricare il documento prima di accodarlo. Il tipo deriva da `type` oppure, se assente o `application/octet-stream`, dall’estensione del percorso URL. Non serve un’estensione nel link se `type` è specificato. Non è previsto un campo `url` separato. L’HTML ordinario continua a essere stampato come testo e non vengono seguiti altri link nel documento scaricato.
+
+Configura le seguenti variabili in `.env`, poi ricrea il container con `docker compose up -d --force-recreate webprinter`. Le regole valgono solo per i download effettuati dal server, non per i file inviati direttamente, compresi quelli scaricati dal comando rapido su iOS.
+
+| Variabile | Predefinito | Effetto |
+| --- | --- | --- |
+| `WEBPRINTER_FETCH_EMBEDDED_PDF` | `true` | Attiva il recupero automatico per tutti i formati ammessi. Con `false` tratta il file come HTML normale. |
+| `WEBPRINTER_URL_ALLOWED_TYPES` | `*` | Tutti i formati stampabili oppure una lista separata da virgole, ad esempio `pdf,jpg,png`. |
+| `WEBPRINTER_URL_HTTPS_ONLY` | `true` | Con `false` ammette anche HTTP non cifrato. |
+| `WEBPRINTER_URL_STANDARD_PORTS_ONLY` | `true` | Limita HTTPS alla porta 443 e HTTP alla 80. `false` consente porte personalizzate. |
+| `WEBPRINTER_URL_IPV4_ONLY` | `true` | Con `false` permette anche IPv6. |
+| `WEBPRINTER_URL_PUBLIC_ONLY` | `true` | Con `false` ammette anche reti private IPv4 (RFC 1918) e IPv6 (ULA). Loopback, link-local e multicast restano bloccati. |
+| `WEBPRINTER_URL_MAX_REDIRECTS` | `0` | Numero massimo di reindirizzamenti. `0` li blocca. Ogni destinazione viene ricontrollata. |
+| `WEBPRINTER_URL_MAX_MIB` | `25` | Dimensione massima del documento scaricato in MiB. |
+| `WEBPRINTER_URL_MAX_VIEWER_KIB` | `64` | Dimensione massima in KiB della pagina da analizzare. Le pagine più grandi vengono trattate come HTML normale. |
+| `WEBPRINTER_URL_SOCKET_TIMEOUT` | `10` | Secondi di attesa per connessione e operazioni sul socket. |
+| `WEBPRINTER_URL_DOWNLOAD_TIMEOUT` | `30` | Secondi per leggere il corpo della risposta, verificati a ogni blocco ricevuto. |
+| `WEBPRINTER_URL_VALIDATE_CONTENT` | `true` | Verifica firma PDF, formato delle immagini e testo UTF-8. `false` salta solo questi controlli aggiuntivi, non la lista dei tipi né i normali controlli di stampa sui PDF. |
+
+Formati ammessi: `pdf`, `txt`, `md`, `html`/`htm`, `png`, `jpg`/`jpeg`, `gif`, `bmp`, `tif`/`tiff`, `webp`, `heic`, `heif`. Sono accettati anche il punto iniziale e i tipi MIME corrispondenti. Esempio: `WEBPRINTER_URL_ALLOWED_TYPES=pdf,image/png` consente solo PDF e PNG. Una lista vuota o con formati sconosciuti impedisce l’avvio. Usa interi positivi per dimensioni e tempi, interi non negativi per i reindirizzamenti. Un tipo non consentito o un download fallito restituisce HTTP 400 senza accodare il lavoro.
+
+**Sicurezza:** abilita i download solo su una rete fidata. Consentire reti private permette ai client di effettuare richieste dal server verso servizi interni. Non vengono inviati cookie di Safari né accettati URL con credenziali. La verifica dei certificati HTTPS resta obbligatoria. Disattiva `WEBPRINTER_DEBUG` dopo le prove: i log possono includere URL privati.
+
 ## Archiviazione permanente
 
 Il salvataggio permanente è disabilitato per impostazione predefinita. `WEBPRINTER_ARCHIVE_MODE` controlla la scelta disponibile:

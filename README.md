@@ -145,6 +145,40 @@ Select **one file** or photo, including HEIC, then tap **Share → Print with We
 
 The shortcut uses the server’s default archive setting. For password-protected PDFs, use the web interface.
 
+#### PDFs open in Safari
+
+Safari may share the HTML viewer instead of the PDF. For direct PDF links, create a variant of the shortcut above:
+
+1. Duplicate the shortcut, name it **Print PDF from Safari**, and accept only **URLs** as input. In Safari, share the PDF **link**, not a copy of the web page.
+2. Before the WebPrinter URL, add **Get Contents of URL** with **Shortcut Input** as the URL and method **GET**. Save the result with **Set Variable** → `Document`.
+3. For the first run, add **Quick Look** for `Document` and verify that it is the PDF, not a login page. If authentication is required, save the PDF to Files and use the original shortcut.
+4. Keep the server URL and the second **Get Contents of URL** action (`POST`, **Form**). Set the **File** field `file` to `Document`, not **Shortcut Input** or the URL. Show the **POST** result.
+
+### Downloading embedded documents by URL
+
+When `POST /print` receives an HTML file without visible text and with a single `<embed type="application/pdf" src="https://…">`, WebPrinter can download the document before queueing it. The format comes from `type` or, if missing or `application/octet-stream`, the URL path extension. Links need no file extension when `type` is provided. There is no separate `url` field. Regular HTML still prints as text, and links inside a downloaded document are not followed.
+
+Set these variables in `.env`, then recreate the container with `docker compose up -d --force-recreate webprinter`. These rules apply only to server-side downloads, not direct uploads, including files downloaded by the iOS shortcut.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `WEBPRINTER_FETCH_EMBEDDED_PDF` | `true` | Enables the fallback for all allowed formats. With `false`, the file is treated as ordinary HTML. |
+| `WEBPRINTER_URL_ALLOWED_TYPES` | `*` | All printable formats or a comma-separated list such as `pdf,jpg,png`. |
+| `WEBPRINTER_URL_HTTPS_ONLY` | `true` | Set to `false` to also allow unencrypted HTTP. |
+| `WEBPRINTER_URL_STANDARD_PORTS_ONLY` | `true` | Restricts HTTPS to port 443 and HTTP to 80. `false` allows custom ports. |
+| `WEBPRINTER_URL_IPV4_ONLY` | `true` | Set to `false` to also allow IPv6. |
+| `WEBPRINTER_URL_PUBLIC_ONLY` | `true` | Set to `false` to also allow private IPv4 networks (RFC 1918) and IPv6 ULA. Loopback, link-local and multicast remain blocked. |
+| `WEBPRINTER_URL_MAX_REDIRECTS` | `0` | Maximum redirects. `0` blocks redirects. Each destination is checked again. |
+| `WEBPRINTER_URL_MAX_MIB` | `25` | Maximum download size in MiB. |
+| `WEBPRINTER_URL_MAX_VIEWER_KIB` | `64` | Maximum viewer page size in KiB. Larger pages are treated as ordinary HTML. |
+| `WEBPRINTER_URL_SOCKET_TIMEOUT` | `10` | Seconds to wait for connection and socket operations. |
+| `WEBPRINTER_URL_DOWNLOAD_TIMEOUT` | `30` | Seconds to read the response body, checked after each chunk. |
+| `WEBPRINTER_URL_VALIDATE_CONTENT` | `true` | Checks PDF signatures, image formats and UTF-8 text. `false` skips only these additional checks, not the type list or normal pre-print PDF checks. |
+
+Supported formats: `pdf`, `txt`, `md`, `html`/`htm`, `png`, `jpg`/`jpeg`, `gif`, `bmp`, `tif`/`tiff`, `webp`, `heic`, `heif`. Leading dots and corresponding MIME types are also accepted. Example: `WEBPRINTER_URL_ALLOWED_TYPES=pdf,image/png` allows only PDFs and PNGs. An empty list or unknown format prevents startup. Use positive integers for sizes and timeouts and non-negative integers for redirects. A blocked type or failed download returns HTTP 400 without queueing the job.
+
+**Security:** enable downloads only on trusted networks. Allowing private networks lets clients initiate requests from the server to internal services. Safari cookies are not forwarded, URLs containing credentials are rejected and HTTPS certificate verification stays enabled. Turn off `WEBPRINTER_DEBUG` after testing: logs can include private URLs.
+
 ## Permanent job archives
 
 Permanent archiving is disabled by default. `WEBPRINTER_ARCHIVE_MODE` controls how it works:
