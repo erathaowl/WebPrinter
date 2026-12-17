@@ -669,6 +669,7 @@ def process_print_job(job_id: str) -> None:
             error=None,
         )
     except Exception as exc:
+        logger.exception("Print job %s failed on printer %s", job_id, snapshot.printer)
         jobs.update(
             job_id,
             status="failed",
