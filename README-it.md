@@ -127,13 +127,13 @@ Lo stato del job viene aggiornato ogni **2 secondi**, fino al completamento o al
 2. **Ottieni contenuti dell’URL** → seleziona l’URL del passaggio precedente.
    - **Metodo:** `POST`
    - **Corpo della richiesta:** **Modulo**
-   - **Aggiungi campo:** inserisci almeno `file` e `printer` come indicato sotto.
+   - **Aggiungi campo:** inserisci `file` e, se necessario, `printer` come indicato sotto.
 3. **Mostra risultato** → seleziona la risposta di **Ottieni contenuti dell’URL**.
 
 | Campo | Tipo | Valore | Obbligatorio o predefinito |
 | --- | --- | --- | --- |
 | `file` | File | Seleziona la variabile **Input comando rapido** | Obbligatorio |
-| `printer` | Testo | Nome esatto della stampante mostrato in WebPrinter | Obbligatorio |
+| `printer` | Testo | Nome esatto della stampante mostrato in WebPrinter | Facoltativo solo se è registrata una sola stampante, che viene selezionata automaticamente |
 | `copies` | Testo | Da `1` a `99` | `1` |
 | `color_mode` | Testo | `bw` (bianco e nero) o `color` (colore) | `bw` |
 | `duplex` | Testo | `true` (fronte-retro) o `false` (solo fronte) | `false` |

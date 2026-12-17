@@ -99,11 +99,19 @@ def encrypted_pdf(password="correct"):
     return stream.getvalue()
 
 
-def test_direct_print_without_prior_session(service):
+@pytest.mark.parametrize("printers", [[], ["First", "Second"]])
+def test_direct_print_without_printer_requires_one_available(service, monkeypatch, printers):
     client, backend, queue = service
-    response = client.post(
-        "/print", data={"printer": "TestPrinter"}, files={"file": ("note.txt", b"hello")}
-    )
+    monkeypatch.setattr(backend, "list_printers", lambda: printers)
+    response = client.post("/print", files={"file": ("note.txt", b"hello")})
+    assert response.status_code == 400
+    assert not queue.job_ids
+
+
+@pytest.mark.parametrize("data", [{}, {"printer": "TestPrinter"}])
+def test_direct_print_without_prior_session(service, data):
+    client, backend, queue = service
+    response = client.post("/print", data=data, files={"file": ("note.txt", b"hello")})
     assert response.status_code == 202, response.text
     (job_id,) = queue.job_ids
     assert response.json() == {"job_id": job_id, "status": "queued"}

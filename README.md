@@ -127,13 +127,13 @@ Job status refreshes every **2 seconds** until completion or failure. The monito
 2. **Get Contents of URL** → select the URL from the previous step.
    - **Method:** `POST`
    - **Request Body:** **Form**
-   - **Add New Field:** add at least `file` and `printer` as shown below.
+   - **Add New Field:** add `file` and, if needed, `printer` as shown below.
 3. **Show Result** → select the response from **Get Contents of URL**.
 
 | Field | Type | Value | Required or default |
 | --- | --- | --- | --- |
 | `file` | File | Select the **Shortcut Input** variable | Required |
-| `printer` | Text | Exact printer name shown in WebPrinter | Required |
+| `printer` | Text | Exact printer name shown in WebPrinter | Optional only when exactly one printer is registered; it is selected automatically |
 | `copies` | Text | `1` to `99` | `1` |
 | `color_mode` | Text | `bw` (black and white) or `color` | `bw` |
 | `duplex` | Text | `true` (double-sided) or `false` (single-sided) | `false` |

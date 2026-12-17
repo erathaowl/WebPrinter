@@ -293,7 +293,7 @@ def create_job(
 def print_file(
     request: Request,
     file: list[UploadFile] = File(...),
-    printer: str = Form(...),
+    printer: Optional[str] = Form(None),
     color_mode: str = Form("bw"),
     copies: int = Form(1),
     duplex: bool = Form(False),
@@ -330,7 +330,7 @@ def print_file(
 def _queue_jobs(
     request: Request,
     uploaded_file_id: list[str],
-    printer: str,
+    printer: Optional[str],
     color_mode: str,
     copies: int,
     duplex: bool,
@@ -352,7 +352,10 @@ def _queue_jobs(
         validated_color = _validate_color_mode(color_mode)
         validated_copies = _validate_copies(copies)
         validated_image_mode = _validate_image_mode(image_mode)
-        if printer not in printer_backend.list_printers():
+        printers = printer_backend.list_printers()
+        if printer is None and len(printers) == 1:
+            printer = printers[0]
+        if printer not in printers:
             raise ValueError("Stampante selezionata non valida.")
 
         passwords = json.loads(pdf_passwords or "{}")
