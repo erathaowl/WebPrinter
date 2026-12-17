@@ -116,6 +116,45 @@ def test_direct_print_without_prior_session(service):
     assert not job.stored_path.exists()
 
 
+@pytest.mark.parametrize(("extension", "codec"), [("webp", "WEBP"), ("HEIC", "HEIF")])
+def test_photo_formats(service, extension, codec):
+    client, backend, queue = service
+    stream = io.BytesIO()
+    Image.new("RGB", (120, 60), "red").save(stream, format=codec)
+    result = upload(client, f"photo.{extension}", stream.getvalue(), "uploadphoto0001")
+    assert result["file_type"] == "image"
+    preview = client.get(result["preview_url"])
+    assert Image.open(io.BytesIO(preview.content)).size == (120, 60)
+    submit(client, [result["upload_id"]])
+    application.process_print_job(queue.job_ids[0])
+    page = backend.printed[0][1].pages[0]
+    assert page.mediabox.width > page.mediabox.height
+
+
+@pytest.mark.parametrize(("extension", "source"), [
+    ("txt", "# Test\n" + "line\n" * 80 + "caffè"),
+    ("md", "# Test\n\n- **caffè**"),
+    ("html", "<head><style>hidden</style></head><h1>Test</h1><p>caff&egrave;</p><script>hidden</script>"),
+])
+def test_text_formats(service, extension, source):
+    client, backend, queue = service
+    result = upload(client, f"notes.{extension}", source.encode(), "uploadnotes0001")
+    assert result["file_type"] == "text"
+    preview = client.get(result["preview_url"])
+    assert preview.headers["content-type"].startswith("text/plain")
+    assert preview.headers["x-content-type-options"] == "nosniff"
+    submit(client, [result["upload_id"]])
+    application.process_print_job(queue.job_ids[0])
+    pages = backend.printed[0][1].pages
+    text = "".join(page.extract_text() for page in pages)
+    assert "Test" in text and "caffè" in text
+    assert "hidden" not in text and "<h1>" not in text and "**" not in text
+    if extension == "txt":
+        assert len(pages) == 2 and "# Test" in text
+    else:
+        assert "#" not in text
+
+
 def test_direct_print_image_options(service):
     client, backend, queue = service
     response = client.post(
@@ -219,7 +258,8 @@ def test_batch_queues_each_file_with_shared_settings(service):
 
     assert backend.printed[0][0] == ".pdf"
     assert backend.printed[0][1] is not None
-    assert backend.printed[1][0] == ".txt"
+    assert backend.printed[1][0] == ".pdf"
+    assert backend.printed[1][1].pages[0].extract_text().strip() == "hello"
     assert all(options.copies == 2 for _, _, options in backend.printed)
 
 

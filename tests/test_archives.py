@@ -10,7 +10,7 @@ from urllib.parse import urlencode
 
 import pytest
 from fastapi.testclient import TestClient
-from pypdf import PdfWriter
+from pypdf import PdfReader, PdfWriter
 
 import app as application
 from archive_storage import ArchiveConfig, ArchiveManager
@@ -25,7 +25,7 @@ class FakePrinter:
         return "TestPrinter"
 
     def print_file(self, file_path, options, progress):
-        if file_path.name.endswith("bad.txt"):
+        if "second content" in PdfReader(file_path).pages[0].extract_text():
             raise RuntimeError("Mock printer failure")
         return "TestPrinter-123"
 

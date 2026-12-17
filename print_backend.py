@@ -10,13 +10,21 @@ import subprocess
 import tempfile
 import time
 from dataclasses import dataclass
+from html import escape
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Callable, Optional, Protocol
 
+from markdown_it import MarkdownIt
 from PIL import Image, ImageOps
+from pillow_heif import register_heif_opener
+from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
+from reportlab.platypus import Paragraph, Preformatted, SimpleDocTemplate
+
+register_heif_opener()
 
 
 class PrintBackendError(RuntimeError):
@@ -50,9 +58,8 @@ def prepare_image_pdf(image_path: Path, mode: str = "fit") -> Path:
     try:
         document = canvas.Canvas(str(output_path), pagesize=A4)
         with Image.open(image_path) as source:
-            # Animated GIFs are represented by their first frame.
-            # Multi-page TIFF files retain all their pages.
-            frame_count = 1 if source.format == "GIF" else source.n_frames
+            # Keep TIFF pages, but print only the initial image of animations and collections.
+            frame_count = source.n_frames if source.format == "TIFF" else 1
             for frame_index in range(frame_count):
                 source.seek(frame_index)
                 oriented = ImageOps.exif_transpose(source)
@@ -91,6 +98,100 @@ def prepare_image_pdf(image_path: Path, mode: str = "fit") -> Path:
         output_path.unlink(missing_ok=True)
         raise PrintBackendError(f"Impossibile preparare l'immagine: {exc}") from exc
 
+    return output_path
+
+
+class _PrintableHTML(HTMLParser):
+    """Build text blocks without passing uploaded markup or URLs to ReportLab."""
+
+    headings = {f"h{level}": f"Heading{level}" for level in range(1, 7)}
+    blocks = {"p", "div", "section", "article", "blockquote", "br", "hr", "tr", "li", "pre", *headings}
+    hidden = {"head", "script", "style", "template"}
+
+    def __init__(self):
+        super().__init__()
+        self.story = []
+        self.styles = getSampleStyleSheet()
+        self.parts = []
+        self.tag = "p"
+        self.skip = None
+
+    def handle_starttag(self, tag, attrs):
+        if self.skip:
+            return
+        if tag in self.hidden:
+            self.skip = tag
+        elif tag in self.blocks:
+            self.flush()
+            self.tag = tag
+        elif tag in {"td", "th"}:
+            self.parts.append(" ")
+
+    def handle_endtag(self, tag):
+        if self.skip:
+            if self.skip == tag:
+                self.skip = None
+        elif tag in self.blocks:
+            self.flush()
+
+    def handle_data(self, data):
+        if not self.skip:
+            self.parts.append(data)
+
+    def flush(self):
+        text = "".join(self.parts)
+        if text.strip():
+            if self.tag == "pre":
+                self.story.append(_preformatted(text))
+            else:
+                style = self.styles[self.headings.get(self.tag, "BodyText")]
+                if self.tag == "li":
+                    text = "• " + text
+                self.story.append(Paragraph(escape(text), style))
+        self.parts.clear()
+        self.tag = "p"
+
+
+def _preformatted(text: str) -> Preformatted:
+    style = getSampleStyleSheet()["Code"]
+    style.leftIndent = 0
+    style.fontSize = 10
+    style.leading = 13
+    # 84 Courier characters fit the A4 frame between the margins and padding.
+    lines = []
+    for line in text.expandtabs(4).splitlines():
+        lines.extend(line[i:i + 84] for i in range(0, max(1, len(line)), 84))
+    return Preformatted("\n".join(lines), style)
+
+
+def prepare_text_pdf(text_path: Path) -> Path:
+    """Render UTF-8 text, Markdown or HTML to a paginated A4 PDF."""
+    text = text_path.read_text(encoding="utf-8-sig", errors="replace")
+    extension = text_path.suffix.lower()
+    if extension == ".txt":
+        story = [_preformatted(text)] if text.strip() else []
+    else:
+        if extension == ".md":
+            text = MarkdownIt().render(text)
+        parser = _PrintableHTML()
+        parser.feed(text)
+        parser.close()
+        parser.flush()
+        story = parser.story
+    if not story:
+        raise PrintBackendError("Il documento non contiene testo stampabile.")
+
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf", prefix="webprinter_text_") as handle:
+        output_path = Path(handle.name)
+    try:
+        document = SimpleDocTemplate(
+            str(output_path), pagesize=A4, leftMargin=36, rightMargin=36,
+            topMargin=36, bottomMargin=36,
+        )
+        document.build(story)
+    except Exception:
+        output_path.unlink(missing_ok=True)
+        raise
     return output_path
 
 
@@ -596,12 +697,6 @@ class SumatraPrinterBackend:
         if options.copies < 1:
             raise PrintBackendError("Numero copie non valido.")
 
-        source_path = file_path
-        generated_pdf: Optional[Path] = None
-        if file_path.suffix.lower() == ".txt":
-            generated_pdf = self._text_to_pdf(file_path)
-            source_path = generated_pdf
-
         settings = [f"{options.copies}x", "color" if options.color else "monochrome"]
         settings.append("duplexlong" if options.duplex else "simplex")
         settings_arg = ",".join(settings)
@@ -613,7 +708,7 @@ class SumatraPrinterBackend:
             options.printer,
             "-print-settings",
             settings_arg,
-            str(source_path),
+            str(file_path),
         ]
 
         progress(45, "Invio del documento al sistema di stampa Windows.")
@@ -624,8 +719,6 @@ class SumatraPrinterBackend:
             text=True,
             timeout=180,
         )
-        if generated_pdf and generated_pdf.exists():
-            generated_pdf.unlink(missing_ok=True)
         if result.returncode != 0:
             detail = result.stderr.strip() or result.stdout.strip() or "errore sconosciuto"
             raise PrintBackendError(f"SumatraPDF ha fallito la stampa: {detail}")
@@ -707,41 +800,6 @@ class SumatraPrinterBackend:
             if candidate_path.exists():
                 return candidate_path
         return None
-
-    def _text_to_pdf(self, text_path: Path) -> Path:
-        """Convert a plain text file into a temporary PDF for printing."""
-        with text_path.open("r", encoding="utf-8", errors="replace") as source:
-            lines = source.readlines()
-
-        handle = tempfile.NamedTemporaryFile(
-            mode="wb",
-            delete=False,
-            suffix=".pdf",
-            prefix="webprinter_text_",
-        )
-        handle.close()
-        output_path = Path(handle.name)
-
-        document = canvas.Canvas(str(output_path), pagesize=A4)
-        _, height = A4
-        left_margin = 36
-        top_margin = height - 36
-        line_height = 13
-
-        document.setFont("Courier", 10)
-        y_position = top_margin
-        for raw_line in lines:
-            line = raw_line.rstrip("\n")
-            chunks = [line[i : i + 110] for i in range(0, len(line), 110)] or [""]
-            for chunk in chunks:
-                if y_position < 36:
-                    document.showPage()
-                    document.setFont("Courier", 10)
-                    y_position = top_margin
-                document.drawString(left_margin, y_position, chunk)
-                y_position -= line_height
-        document.save()
-        return output_path
 
     def _ps_escape(self, value: str) -> str:
         """Escape single quotes for embedding values in PowerShell strings."""

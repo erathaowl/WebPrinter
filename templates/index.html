@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>WebPrinter</title>
-  <script src="https://unpkg.com/htmx.org@1.9.12"></script>
+  <script src="https://unpkg.com/htmx.org@2.0.11/dist/htmx.min.js"></script>
   <script defer src="/static/app.js"></script>
-  <script defer src="https://unpkg.com/alpinejs@3.14.9/dist/cdn.min.js"></script>
+  <script defer src="https://unpkg.com/alpinejs@3.17.6/dist/cdn.min.js"></script>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -47,7 +47,7 @@
             x-ref="fileInput"
             type="file"
             multiple
-            accept=".pdf,.txt,.png,.jpg,.jpeg,.gif,.bmp,.tif,.tiff,.webp"
+            accept="{{ allowed_extensions | join(',') }}"
             x-on:change="handleFileSelection($event)"
             :disabled="!backendReady || uploading || sendingPrint"
           >

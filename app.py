@@ -12,13 +12,15 @@ import shutil
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
+from io import BytesIO
 from mimetypes import guess_type
 from pathlib import Path
 from threading import Event, Lock, Thread
 from typing import Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from PIL import Image, ImageOps
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pypdf import PdfReader, PdfWriter
@@ -32,6 +34,7 @@ from print_backend import (
     PrinterStatusSnapshot,
     build_backend,
     prepare_image_pdf,
+    prepare_text_pdf,
 )
 
 
@@ -40,20 +43,10 @@ PRINTER_STATUS_FILE = Path(os.getenv("WEBPRINTER_PRINTER_STATUS_FILE", "/run/web
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 TEMPLATES = Jinja2Templates(directory=str(BASE_DIR / "templates"))
-ALLOWED_EXTENSIONS = {
-    ".pdf",
-    ".txt",
-    ".png",
-    ".jpg",
-    ".jpeg",
-    ".gif",
-    ".bmp",
-    ".tif",
-    ".tiff",
-    ".webp",
-}
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp", ".heic", ".heif"}
+TEXT_EXTENSIONS = {".txt", ".md", ".html", ".htm"}
+ALLOWED_EXTENSIONS = IMAGE_EXTENSIONS | TEXT_EXTENSIONS | {".pdf"}
 MAX_BATCH_FILES = 50
-IMAGE_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.gif', '.bmp', '.tif', '.tiff', '.webp'}
 UPLOAD_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{8,64}$")
 TERMINAL_STATUSES = {"completed", "failed"}
 STATUS_LABELS = {
@@ -214,6 +207,7 @@ def index(request: Request) -> HTMLResponse:
         request=request,
         name="index.html",
         context={
+            "allowed_extensions": sorted(ALLOWED_EXTENSIONS),
             "printers": printers,
             "default_printer": default_printer,
             "backend_ready": bool(printer_backend),
@@ -579,15 +573,28 @@ def delete_uploaded_file(request: Request, upload_id: str) -> JSONResponse:
 
 
 @app.get("/uploads/{upload_id}/preview")
-def preview_uploaded_file(request: Request, upload_id: str) -> FileResponse:
+def preview_uploaded_file(request: Request, upload_id: str) -> Response:
     """Serve the uploaded file for post-upload preview."""
     entry = _require_completed_upload(upload_id, request.state.session_id)
-    media_type = guess_type(entry.filename)[0] or "application/octet-stream"
+    headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+    extension = Path(entry.filename).suffix.lower()
+    if extension in {".heic", ".heif"}:
+        buffer = BytesIO()
+        try:
+            with Image.open(entry.stored_path, formats=["HEIF"]) as image:
+                image.thumbnail((1600, 1600))
+                ImageOps.exif_transpose(image).convert("RGB").save(buffer, "JPEG")
+        except (OSError, ValueError, Image.DecompressionBombError) as exc:
+            raise HTTPException(422, "Anteprima immagine non disponibile.") from exc
+        return Response(buffer.getvalue(), media_type="image/jpeg", headers=headers)
+
+    # Never serve uploaded HTML as an active document on the application origin.
+    media_type = "text/plain" if extension in TEXT_EXTENSIONS else guess_type(entry.filename)[0]
     return FileResponse(
         path=entry.stored_path,
-        media_type=media_type,
+        media_type=media_type or "application/octet-stream",
         content_disposition_type="inline",
-        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+        headers=headers,
     )
 
 
@@ -630,12 +637,14 @@ def process_print_job(job_id: str) -> None:
             message=message,
         )
 
-    image_pdf: Optional[Path] = None
+    generated_pdf: Optional[Path] = None
     try:
         source_path = snapshot.stored_path or Path()
-        if source_path.suffix.lower() in IMAGE_EXTENSIONS:
-            image_pdf = prepare_image_pdf(source_path, snapshot.image_mode)
-            source_path = image_pdf
+        extension = source_path.suffix.lower()
+        if extension in IMAGE_EXTENSIONS:
+            generated_pdf = prepare_image_pdf(source_path, snapshot.image_mode)
+        elif extension in TEXT_EXTENSIONS:
+            generated_pdf = prepare_text_pdf(source_path)
 
         options = PrintOptions(
             printer=snapshot.printer,
@@ -644,7 +653,7 @@ def process_print_job(job_id: str) -> None:
             duplex=snapshot.duplex,
         )
         printer_job_id = printer_backend.print_file(
-            file_path=source_path,
+            file_path=generated_pdf or source_path,
             options=options,
             progress=progress,
         )
@@ -665,7 +674,7 @@ def process_print_job(job_id: str) -> None:
             error=str(exc),
         )
     finally:
-        _cleanup_file_paths(image_pdf)
+        _cleanup_file_paths(generated_pdf)
         current = jobs.get(job_id)
         if current and current.stored_path and current.stored_path.exists():
             try:
@@ -860,11 +869,11 @@ def _require_completed_upload(upload_id: str, session_id: str) -> UploadedFileEn
 def _preview_kind(filename: str) -> str:
     """Classify the uploaded file for frontend preview rendering."""
     extension = Path(filename).suffix.lower()
-    if extension in {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp"}:
+    if extension in IMAGE_EXTENSIONS:
         return "image"
     if extension == ".pdf":
         return "pdf"
-    if extension == ".txt":
+    if extension in TEXT_EXTENSIONS:
         return "text"
     return "other"
 

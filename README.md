@@ -7,7 +7,7 @@ A Python web application built with FastAPI for uploading documents and sending 
 ## Features
 
 - Upload multiple files concurrently (up to three at a time) in chunks, with overall progress and independent removal or preview. A batch supports up to 50 staged files.
-- Accepted formats: `.pdf`, `.txt`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.bmp`, `.tif`, `.tiff`, `.webp`. Actual printing depends on the formats supported by the backend and installed filters.
+- Accepted formats: `.pdf`, `.txt`, `.md`, `.html`, `.htm`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.bmp`, `.tif`, `.tiff`, `.webp`, `.heic`, `.heif`.
 - Expandable, resizable post-upload preview for images, PDFs, and text; rendering depends on browser support.
 - Delete an uploaded file before submitting it for printing.
 - Select a printer when more than one is available.
@@ -19,13 +19,13 @@ A Python web application built with FastAPI for uploading documents and sending 
 
 ## Requirements
 
-- Python 3.10 or later and `uv` for local execution.
+- Python 3.14 or later and `uv` for local execution.
 - A configured printing backend:
   - **Linux/macOS:** CUPS with `lp` and `lpstat` available in `PATH` and at least one configured printer. Toner reporting also requires `ipptool`, the standard CUPS `get-printer-attributes.test` file, and a printer exposing consumable attributes over IPP.
   - **Windows:** a printer configured in the system, PowerShell with printer management commands, and SumatraPDF. The executable is searched for in standard installation locations or at the path specified by `SUMATRA_PDF_PATH`.
 - A JavaScript-enabled browser with access to `unpkg.com`: AlpineJS and HTMX are loaded from a CDN.
 
-The CUPS backend takes precedence when both `lp` and `lpstat` are available. On Windows, `.txt` files are converted to PDF with ReportLab before being passed to SumatraPDF. Toner levels are not available with the Windows backend.
+The CUPS backend takes precedence when both `lp` and `lpstat` are available. Both backends receive A4 PDFs for images and UTF-8 text files. Markdown and HTML previews show the source. Printing preserves basic structure (headings, paragraphs, lists and code blocks) but ignores CSS, scripts and external resources. Toner levels are not available with the Windows backend.
 
 ## Run locally
 
@@ -115,9 +115,35 @@ Job status refreshes every **2 seconds** until completion or failure. The monito
 
 ### Print from the iOS Share Sheet
 
-In **Shortcuts**, create a shortcut named **Print with WebPrinter**. In **Details**, enable **Show in Share Sheet** and set the input types to **Files**, **PDFs**, and **Images**. Add **URL** with `http://192.168.1.50:8000/print`, replacing the address and port with those of your WebPrinter server on a trusted network. Add **Get Contents of URL** using that URL, set **Method** to `POST` and **Request Body** to **Form**, then add two fields: `file` (type **File**, value **Shortcut Input**) and `printer` (type **Text**, the exact printer name shown in WebPrinter). Add **Show Result** to display the server’s response. To print one black-and-white copy, select a single supported file and tap **Share → Print with WebPrinter**. A `queued` response confirms submission, not physical printing.
+#### 1. Create the shortcut
 
-Optional **Text** fields: `copies` (`1`–`99`, default `1`), `color_mode` (`bw` or `color`, default `bw`), `duplex` (`true` or `false`, default `false`), and `image_mode` (`fit` or `fill`, default `fit`). The shortcut uses the server’s default archive setting. For password-protected PDFs, use the web interface. Convert HEIC photos to JPEG before sending them.
+1. Open **Shortcuts** → **+** and name the shortcut **Print with WebPrinter**.
+2. In **Details**, enable **Show in Share Sheet**.
+3. Select **Files**, **PDFs**, and **Images** as input types.
+
+#### 2. Add the actions in order
+
+1. **URL** → `http://192.168.1.50:8000/print`. Replace the IP address and port with those of the server on your trusted network. Keep `/print`.
+2. **Get Contents of URL** → select the URL from the previous step.
+   - **Method:** `POST`
+   - **Request Body:** **Form**
+   - **Add New Field:** add at least `file` and `printer` as shown below.
+3. **Show Result** → select the response from **Get Contents of URL**.
+
+| Field | Type | Value | Required or default |
+| --- | --- | --- | --- |
+| `file` | File | Select the **Shortcut Input** variable | Required |
+| `printer` | Text | Exact printer name shown in WebPrinter | Required |
+| `copies` | Text | `1` to `99` | `1` |
+| `color_mode` | Text | `bw` (black and white) or `color` | `bw` |
+| `duplex` | Text | `true` (double-sided) or `false` (single-sided) | `false` |
+| `image_mode` | Text | `fit` (entire image) or `fill` (center crop) | `fit` |
+
+#### 3. Print
+
+Select **one file** or photo, including HEIC, then tap **Share → Print with WebPrinter**. A `queued` response means the server has queued the document, not that printing has finished.
+
+The shortcut uses the server’s default archive setting. For password-protected PDFs, use the web interface.
 
 ## Permanent job archives
 
@@ -139,7 +165,7 @@ When `WEBPRINTER_ARCHIVE_EXPIRED_UPLOADS=true` in `opt_out` or `always`, complet
 - **“Completed” means the backend has finished submitting the document**, not that it has physically printed. CUPS checks whether the job remains in the local queue for approximately 12 seconds; SumatraPDF reports its own process outcome.
 - Print progress represents submission stages, not the number of pages printed.
 - Files are stored in `/app/data/uploads/` in Docker (or in the directory set with `WEBPRINTER_DATA_DIR`). The `webprinter_data` volume persists both files and SQLite across container restarts and recreation. Completed and failed print jobs remove their source files.
-- Image layout applies only to image files. Images are rendered into temporary A4 PDFs, automatically rotated to match portrait or landscape orientation. Fit leaves a small white margin; Fill crops from the center. Physical edge-to-edge printing still depends on printer margins and driver support. Animated GIFs print their first frame; multi-page TIFFs print all frames.
+- Image layout applies only to image files. Images are rendered into temporary A4 PDFs, automatically rotated to match portrait or landscape orientation. Fit leaves a small white margin; Fill crops from the center. Physical edge-to-edge printing still depends on printer margins and driver support. Animated GIFs and WebP files print their first frame; multi-page TIFFs print all frames.
 - Completed uploads expire 60 minutes after upload, regardless of browser activity. Incomplete uploads expire 60 minutes after their last chunk. Cleanup runs on startup and every 5 minutes, including crash-orphaned files. Set `WEBPRINTER_UPLOAD_TTL_MINUTES` to customize the TTL.
 - An `HttpOnly` cookie identifies the browser session. Refreshing or reopening the page restores unexpired uploads. SQLite persists upload metadata, while job status remains in memory. Run one Uvicorn process, without multiple `--workers`. PDF passwords must be reentered after a refresh.
 - Authentication, authorization, and an explicit overall file-size limit are not implemented. The server accepts at most 5,000 chunks per upload; the interface uses 512 KiB, 1 MiB, or 2 MiB chunks depending on file size.

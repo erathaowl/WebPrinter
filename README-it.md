@@ -7,7 +7,7 @@ Applicazione web Python basata su FastAPI per caricare documenti e inviarli alle
 ## Funzionalità
 
 - Caricamento contemporaneo di più file (fino a tre alla volta) a blocchi, con avanzamento complessivo, anteprima ed eliminazione singola. Ogni lotto supporta fino a 50 file.
-- Formati accettati: `.pdf`, `.txt`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.bmp`, `.tif`, `.tiff`, `.webp`. La stampa effettiva dipende dai formati supportati dal backend e dai filtri installati.
+- Formati accettati: `.pdf`, `.txt`, `.md`, `.html`, `.htm`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.bmp`, `.tif`, `.tiff`, `.webp`, `.heic`, `.heif`.
 - Anteprima dopo il caricamento, espandibile e ridimensionabile, per immagini, PDF e testo; la visualizzazione dipende dal supporto del browser.
 - Eliminazione del file caricato prima dell'invio in stampa.
 - Scelta della stampante quando ne è disponibile più di una.
@@ -19,13 +19,13 @@ Applicazione web Python basata su FastAPI per caricare documenti e inviarli alle
 
 ## Prerequisiti
 
-- Python 3.10 o successivo e `uv` per l'avvio locale.
+- Python 3.14 o successivo e `uv` per l'avvio locale.
 - Un backend di stampa configurato:
   - **Linux/macOS:** CUPS con `lp` e `lpstat` disponibili nel `PATH` e almeno una stampante configurata. Per i livelli toner servono anche `ipptool`, il file standard `get-printer-attributes.test` di CUPS e una stampante che esponga gli attributi dei consumabili via IPP.
   - **Windows:** stampante configurata nel sistema, PowerShell con i comandi di gestione stampa e SumatraPDF. L'eseguibile viene cercato nei percorsi standard di installazione oppure nel percorso indicato da `SUMATRA_PDF_PATH`.
 - Browser con JavaScript abilitato e accesso a `unpkg.com`: AlpineJS e HTMX vengono caricati da CDN.
 
-Il backend CUPS ha la precedenza quando sono disponibili sia `lp` sia `lpstat`. Su Windows, i file `.txt` vengono convertiti in PDF con ReportLab prima dell'invio a SumatraPDF. I livelli toner non sono disponibili con il backend Windows.
+Il backend CUPS ha la precedenza quando sono disponibili sia `lp` sia `lpstat`. Entrambi i backend ricevono immagini e file di testo UTF-8 convertiti in PDF A4. Per Markdown e HTML l’anteprima mostra il sorgente. La stampa conserva la struttura di base (titoli, paragrafi, elenchi e blocchi di codice) ma ignora CSS, script e risorse esterne. I livelli toner non sono disponibili con il backend Windows.
 
 ## Avvio locale
 
@@ -115,9 +115,35 @@ Lo stato del job viene aggiornato ogni **2 secondi**, fino al completamento o al
 
 ### Stampare dal menu Condividi di iOS
 
-Nell’app **Comandi Rapidi**, crea un comando chiamato **Stampa con WebPrinter**. In **Dettagli**, attiva **Mostra in Condivisione** e seleziona **File**, **PDF** e **Immagini** come tipi di input. Aggiungi l’azione **URL** con `http://192.168.1.50:8000/print`, sostituendo indirizzo e porta con quelli del server WebPrinter sulla tua rete fidata. Aggiungi **Ottieni contenuti dell’URL** usando quell’URL, imposta **Metodo** su `POST` e **Corpo della richiesta** su **Modulo**, quindi aggiungi due campi: `file` (tipo **File**, valore **Input comando rapido**) e `printer` (tipo **Testo**, nome esatto della stampante mostrato in WebPrinter). Aggiungi **Mostra risultato** per visualizzare la risposta del server. Per stampare una copia in bianco e nero, seleziona un solo file supportato e tocca **Condividi → Stampa con WebPrinter**. La risposta `queued` conferma l’inserimento in coda, non la stampa fisica.
+#### 1. Crea il comando rapido
 
-Campi **Testo** facoltativi: `copies` (da `1` a `99`, predefinito `1`), `color_mode` (`bw` o `color`, predefinito `bw`), `duplex` (`true` o `false`, predefinito `false`) e `image_mode` (`fit` o `fill`, predefinito `fit`). Il comando usa l’impostazione di archiviazione predefinita del server. Per i PDF protetti da password usa l’interfaccia web. Converti le foto HEIC in JPEG prima di inviarle.
+1. Apri **Comandi Rapidi** → **+** e scegli il nome **Stampa con WebPrinter**.
+2. In **Dettagli**, attiva **Mostra in Condivisione**.
+3. Seleziona i tipi di input **File**, **PDF** e **Immagini**.
+
+#### 2. Aggiungi le azioni in ordine
+
+1. **URL** → `http://192.168.1.50:8000/print`. Sostituisci IP e porta con quelli del server sulla tua rete fidata. Mantieni `/print`.
+2. **Ottieni contenuti dell’URL** → seleziona l’URL del passaggio precedente.
+   - **Metodo:** `POST`
+   - **Corpo della richiesta:** **Modulo**
+   - **Aggiungi campo:** inserisci almeno `file` e `printer` come indicato sotto.
+3. **Mostra risultato** → seleziona la risposta di **Ottieni contenuti dell’URL**.
+
+| Campo | Tipo | Valore | Obbligatorio o predefinito |
+| --- | --- | --- | --- |
+| `file` | File | Seleziona la variabile **Input comando rapido** | Obbligatorio |
+| `printer` | Testo | Nome esatto della stampante mostrato in WebPrinter | Obbligatorio |
+| `copies` | Testo | Da `1` a `99` | `1` |
+| `color_mode` | Testo | `bw` (bianco e nero) o `color` (colore) | `bw` |
+| `duplex` | Testo | `true` (fronte-retro) o `false` (solo fronte) | `false` |
+| `image_mode` | Testo | `fit` (adatta) o `fill` (riempi e ritaglia) | `fit` |
+
+#### 3. Stampa
+
+Seleziona **un solo file** o una foto, anche HEIC, poi tocca **Condividi → Stampa con WebPrinter**. La risposta `queued` indica che il server ha messo il documento in coda, non che la stampa sia terminata.
+
+Il comando usa l’impostazione di archiviazione predefinita del server. Per i PDF protetti da password usa l’interfaccia web.
 
 ## Archiviazione permanente
 
@@ -139,7 +165,7 @@ Se `WEBPRINTER_ARCHIVE_EXPIRED_UPLOADS=true` e la modalità è `opt_out` oppure 
 - **“Completato” indica che il backend ha terminato l'invio**, non che il documento sia stato fisicamente stampato. CUPS controlla la presenza del job nella coda locale per circa 12 secondi; SumatraPDF segnala l'esito del proprio processo.
 - L'avanzamento di stampa rappresenta le fasi dell'invio, non il numero di pagine stampate.
 - I file sono salvati in `/app/data/uploads/` nel container (o nella directory configurata da `WEBPRINTER_DATA_DIR`). Il volume `webprinter_data` conserva file e database SQLite fra i riavvii e le ricreazioni del container. I job terminati eliminano i file anche in caso di errore.
-- L'adattamento si applica solo alle immagini: vengono convertite in PDF A4 temporanei, con orientamento verticale/orizzontale automatico. **Adatta** lascia un piccolo margine bianco; **Riempi** ritaglia al centro. La stampa senza bordi fisici dipende dalla stampante e dal driver. Per i GIF animati si stampa il primo fotogramma; per i TIFF multipagina si stampano tutte le pagine.
+- L'adattamento si applica solo alle immagini: vengono convertite in PDF A4 temporanei, con orientamento verticale/orizzontale automatico. **Adatta** lascia un piccolo margine bianco; **Riempi** ritaglia al centro. La stampa senza bordi fisici dipende dalla stampante e dal driver. Per GIF e WebP animati si stampa il primo fotogramma; per i TIFF multipagina si stampano tutte le pagine.
 - Gli upload completati scadono 60 minuti dopo il caricamento, indipendentemente dall'attività del browser; per quelli parziali la scadenza parte dall'ultimo blocco ricevuto. Una pulizia viene eseguita all'avvio e ogni 5 minuti, rimuovendo anche file orfani. Il timeout è configurabile con `WEBPRINTER_UPLOAD_TTL_MINUTES`.
 - Un cookie `HttpOnly` identifica la sessione del browser. Refresh e riapertura della pagina recuperano i file ancora validi. I metadati degli upload sono persistiti in SQLite; i job rimangono in memoria. Usa un solo processo Uvicorn, senza `--workers` multipli. Le password dei PDF vanno reinserite dopo il refresh.
 - Non sono implementati autenticazione, autorizzazione o un limite complessivo esplicito alla dimensione dei file. Il server accetta al massimo 5.000 blocchi per upload; l'interfaccia usa blocchi da 512 KiB, 1 MiB o 2 MiB in base alla dimensione del file.
