@@ -24,6 +24,9 @@ RUN pip install --upgrade pip \
 COPY . /app
 RUN chmod +x /app/docker/entrypoint.sh
 
+ARG WEBPRINTER_VERSION=dev
+ENV WEBPRINTER_VERSION=${WEBPRINTER_VERSION}
+
 EXPOSE 8000
 
 ENTRYPOINT ["/app/docker/entrypoint.sh"]

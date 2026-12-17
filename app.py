@@ -9,9 +9,11 @@ import os
 import re
 import secrets
 import shutil
+import subprocess
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
+from importlib.metadata import PackageNotFoundError, version
 from io import BytesIO
 from mimetypes import guess_type
 from pathlib import Path
@@ -118,7 +120,24 @@ class JobRegistry:
             return replace(job)
 
 
-app = FastAPI(title="WebPrinter")
+def _app_version() -> str:
+    if image_tag := os.getenv("WEBPRINTER_VERSION"):
+        return image_tag
+    if (BASE_DIR / ".git").exists():
+        try:
+            return subprocess.check_output(
+                ["git", "describe", "--tags", "--match", "v[0-9]*", "--always"],
+                cwd=BASE_DIR, text=True, stderr=subprocess.DEVNULL, timeout=2,
+            ).strip()
+        except (OSError, subprocess.SubprocessError):
+            return "dev"
+    try:
+        return f"v{version('webprinter')}"
+    except PackageNotFoundError:
+        return "dev"
+
+
+app = FastAPI(title="WebPrinter", version=_app_version())
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 
 COOKIE_NAME = "webprinter_session"
@@ -215,6 +234,7 @@ def index(request: Request) -> HTMLResponse:
         request=request,
         name="index.html",
         context={
+            "version": app.version,
             "allowed_extensions": sorted(ALLOWED_EXTENSIONS),
             "printers": printers,
             "default_printer": default_printer,

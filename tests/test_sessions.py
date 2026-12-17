@@ -101,6 +101,15 @@ def test_session_separation_covers_listing_preview_delete_and_print(browser_serv
     assert owner.get("/uploads").json()["files"] == []
 
 
+def test_footer_shows_image_tag_and_repository(browser_service, monkeypatch):
+    client, _ = browser_service
+    monkeypatch.setenv("WEBPRINTER_VERSION", "v2.3.4")
+    monkeypatch.setattr(application.app, "version", application._app_version())
+    footer = client.get("/").text.split("<footer", 1)[1].split("</footer>", 1)[0]
+    assert "v2.3.4" in footer
+    assert 'href="https://github.com/erathaowl/WebPrinter"' in footer
+
+
 def test_cookie_is_httponly_and_invalid_cookie_gets_replaced(browser_service):
     client, _ = browser_service
     result = client.get("/")
