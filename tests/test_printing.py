@@ -99,6 +99,94 @@ def encrypted_pdf(password="correct"):
     return stream.getvalue()
 
 
+def test_direct_print_without_prior_session(service):
+    client, backend, queue = service
+    response = client.post(
+        "/print", data={"printer": "TestPrinter"}, files={"file": ("note.txt", b"hello")}
+    )
+    assert response.status_code == 202, response.text
+    (job_id,) = queue.job_ids
+    assert response.json() == {"job_id": job_id, "status": "queued"}
+    job = application.jobs.get(job_id)
+    assert job.stored_path.read_bytes() == b"hello"
+    assert (job.color_mode, job.copies, job.duplex, job.image_mode) == ("bw", 1, False, "fit")
+    assert client.get("/uploads").json()["files"] == []
+    application.process_print_job(job_id)
+    assert backend.printed[0][2].printer == "TestPrinter"
+    assert not job.stored_path.exists()
+
+
+def test_direct_print_image_options(service):
+    client, backend, queue = service
+    response = client.post(
+        "/print",
+        data={"printer": "TestPrinter", "copies": "2", "color_mode": "color",
+              "duplex": "true", "image_mode": "fill"},
+        files={"file": ("photo.png", png_bytes())},
+    )
+    assert response.status_code == 202, response.text
+    (job_id,) = queue.job_ids
+    assert application.jobs.get(job_id).image_mode == "fill"
+    application.process_print_job(job_id)
+    suffix, _, options = backend.printed[0]
+    assert suffix == ".pdf"
+    assert (options.copies, options.color, options.duplex) == (2, True, True)
+
+
+@pytest.mark.parametrize("filename,content,options", [
+    ("note.txt", b"hello", {"printer": "Unknown"}),
+    ("note.txt", b"hello", {"copies": "0"}),
+    ("note.txt", b"", {}),
+    ("file.zip", b"unsupported", {}),
+    ("bad.pdf", b"invalid", {}),
+    ("locked.pdf", encrypted_pdf(), {}),
+])
+def test_direct_print_rejects_invalid_input_without_leftovers(service, filename, content, options):
+    client, _, queue = service
+    response = client.post(
+        "/print", data={"printer": "TestPrinter", **options}, files={"file": (filename, content)}
+    )
+    assert response.status_code == 400
+    assert response.json()["detail"]
+    assert not queue.job_ids
+    assert client.get("/uploads").json()["files"] == []
+    assert not list(application.UPLOAD_DIR.glob(f"*_{filename}"))
+
+
+def test_direct_print_queue_failure_removes_file(service, monkeypatch):
+    client, _, queue = service
+
+    def reject(callback, job_id):
+        raise RuntimeError("Queue closed")
+
+    monkeypatch.setattr(queue, "submit", reject)
+    response = client.post(
+        "/print", data={"printer": "TestPrinter"}, files={"file": ("note.txt", b"hello")}
+    )
+    assert response.status_code == 503
+    assert not list(application.UPLOAD_DIR.glob("*_note.txt"))
+
+
+def test_direct_print_blocks_cross_site_form(service):
+    client, _, queue = service
+    response = client.post(
+        "/print", data={"printer": "TestPrinter"}, files={"file": ("note.txt", b"hello")},
+        headers={"Sec-Fetch-Site": "cross-site"},
+    )
+    assert response.status_code == 403
+    assert not queue.job_ids
+
+
+def test_direct_print_rejects_multiple_files(service):
+    client, _, queue = service
+    response = client.post(
+        "/print", data={"printer": "TestPrinter"},
+        files=[("file", ("a.txt", b"a")), ("file", ("b.txt", b"b"))],
+    )
+    assert response.status_code == 400
+    assert not queue.job_ids
+
+
 def test_batch_queues_each_file_with_shared_settings(service):
     client, backend, queue = service
     upload(client, "one.png", png_bytes(), "uploadtest00001")

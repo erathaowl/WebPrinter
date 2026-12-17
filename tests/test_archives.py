@@ -63,6 +63,22 @@ def archive_service(tmp_path, monkeypatch):
     return TestClient(application.app), registry, executor, configure
 
 
+@pytest.mark.parametrize("mode,expected", [("opt_in", False), ("opt_out", True), ("always", True)])
+def test_direct_print_uses_archive_default(archive_service, mode, expected):
+    client, _, executor, configure = archive_service
+    manager = configure(mode)
+    response = client.post(
+        "/print", data={"printer": "TestPrinter"}, files={"file": ("note.txt", b"hello")}
+    )
+    assert response.status_code == 202
+    application.process_print_job(executor.jobs[0])
+    reports = list((manager.config.directory / "jobs").glob("*/report.json"))
+    assert len(reports) == int(expected)
+    if expected:
+        report = json.loads(reports[0].read_text())
+        assert report["files"][0]["status"] == "submitted"
+
+
 def stage(client, name, content, upload_id):
     result = client.post(
         "/uploads/chunk",

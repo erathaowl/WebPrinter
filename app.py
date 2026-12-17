@@ -281,6 +281,70 @@ def create_job(
             _error_job("sconosciuto", "Backend di stampa non disponibile.", backend_boot_error),
         )
 
+    try:
+        queued_jobs = _queue_jobs(
+            request, uploaded_file_id, printer, color_mode, copies, _as_bool(duplex),
+            image_mode, pdf_passwords, _as_bool(archive_job),
+        )
+    except (ValueError, PrintBackendError, HTTPException, OSError) as exc:
+        return _render_job(
+            request,
+            _error_job("Lotto di stampa", "Richiesta non valida.", str(exc)),
+        )
+    html = "".join(_render_job(request, job).body.decode("utf-8") for job in queued_jobs)
+    return HTMLResponse(html, headers={"HX-Trigger": "print-batch-accepted"})
+
+
+@app.post("/print", status_code=202)
+def print_file(
+    request: Request,
+    file: list[UploadFile] = File(...),
+    printer: str = Form(...),
+    color_mode: str = Form("bw"),
+    copies: int = Form(1),
+    duplex: bool = Form(False),
+    image_mode: str = Form("fit"),
+) -> dict[str, str]:
+    """Accept one multipart document without a prior upload or session."""
+    if request.headers.get("sec-fetch-site") == "cross-site":
+        raise HTTPException(403, "Cross-site printing is not allowed.")
+    if printer_backend is None:
+        raise HTTPException(503, "Print backend unavailable.")
+    if len(file) != 1 or file[0].size == 0:
+        raise HTTPException(400, "Send exactly one non-empty file.")
+
+    upload_id = uuid.uuid4().hex
+    try:
+        _stage_document(request, file[0], upload_id)
+        (job,) = _queue_jobs(
+            request, [upload_id], printer, color_mode, copies, duplex,
+            image_mode, pdf_passwords="{}", archive_job=archive_config.default_enabled,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except (PrintBackendError, OSError) as exc:
+        logger.exception("Direct print submission failed")
+        raise HTTPException(503, "Unable to submit the print job.") from exc
+    finally:
+        # Only rejected uploads remain staged; workers own accepted files.
+        rejected = uploads.pop(upload_id, request.state.session_id)
+        if rejected:
+            _cleanup_file_paths(rejected.stored_path)
+    return {"job_id": job.id, "status": "queued"}
+
+
+def _queue_jobs(
+    request: Request,
+    uploaded_file_id: list[str],
+    printer: str,
+    color_mode: str,
+    copies: int,
+    duplex: bool,
+    image_mode: str,
+    pdf_passwords: str,
+    archive_job: bool,
+) -> list[PrintJob]:
+    """Validate staged documents and transfer them to the print workers."""
     prepared_paths: list[tuple[Path, Path]] = []
     consumed = False
     archive_path: Optional[Path] = None
@@ -316,7 +380,7 @@ def create_job(
             prepared_paths.append((source, prepared))
 
         job_ids = [uuid.uuid4().hex for _ in entries]
-        if archive_config.enabled_for_job(_as_bool(archive_job)):
+        if archive_config.enabled_for_job(archive_job):
             batch_id = uuid.uuid4().hex
             try:
                 archive_path = archives.create_job_archive(
@@ -329,7 +393,7 @@ def create_job(
                     settings={
                         "color_mode": validated_color,
                         "copies": validated_copies,
-                        "duplex": _as_bool(duplex),
+                        "duplex": duplex,
                         "image_mode": validated_image_mode,
                     },
                     passwords=passwords,
@@ -352,7 +416,7 @@ def create_job(
                 printer=printer,
                 color_mode=validated_color,
                 copies=validated_copies,
-                duplex=_as_bool(duplex),
+                duplex=duplex,
                 image_mode=validated_image_mode,
                 session_id=request.state.session_id,
                 archive_path=archive_path,
@@ -361,23 +425,28 @@ def create_job(
                 message="File in attesa di stampa.",
             )
             jobs.create(job)
-            executor.submit(process_print_job, job.id)
+            try:
+                executor.submit(process_print_job, job.id)
+            except RuntimeError as exc:
+                # The entire batch was reserved, but only submitted workers own files.
+                for original, pending in prepared_paths[len(queued_jobs):]:
+                    uploads.release_path(original)
+                    uploads.release_path(pending)
+                    _cleanup_file_paths(original, pending)
+                jobs.update(job.id, status="failed", error=str(exc), progress=100)
+                update_archived_job(job.id)
+                raise PrintBackendError("Print queue unavailable.") from exc
             queued_jobs.append(job)
 
-        html = "".join(_render_job(request, job).body.decode("utf-8") for job in queued_jobs)
-        return HTMLResponse(html, headers={"HX-Trigger": "print-batch-accepted"})
+        return queued_jobs
 
-    except (ValueError, PrintBackendError, HTTPException, json.JSONDecodeError, OSError) as exc:
+    finally:
         if not consumed:
             if archive_path:
                 archives.discard_archive(archive_path)
             for source, prepared in prepared_paths:
                 if prepared != source:
                     _cleanup_file_paths(prepared)
-        return _render_job(
-            request,
-            _error_job("Lotto di stampa", "Richiesta non valida.", str(exc)),
-        )
 
 
 @app.get("/uploads")
@@ -700,13 +769,31 @@ def _validate_image_mode(image_mode: str) -> str:
     return mode
 
 
-def _store_uploaded_file(file: UploadFile, original_name: str, job_id: str) -> Path:
-    """Store the uploaded file on disk using a sanitized unique name."""
-    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", original_name)
-    target_path = UPLOAD_DIR / f"{job_id}_{safe_name}"
-    with target_path.open("wb") as destination:
-        shutil.copyfileobj(file.file, destination)
-    return target_path
+def _stage_document(request: Request, file: UploadFile, upload_id: str) -> None:
+    """Stream a complete multipart file into the existing upload registry."""
+    filename = _validate_filename(file.filename or "")
+    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", filename)
+    path = UPLOAD_DIR / f"{upload_id}_{safe_name}"
+    try:
+        with path.open("wb") as destination:
+            shutil.copyfileobj(file.file, destination)
+        entry = UploadedFileEntry(
+            id=upload_id,
+            session_id=request.state.session_id,
+            filename=filename,
+            mime_type=file.content_type or "application/octet-stream",
+            temp_path=path,
+            stored_path=path,
+            total_chunks=1,
+            next_chunk_index=1,
+            uploaded_bytes=path.stat().st_size,
+            completed=True,
+            client_ip=request.client.host if request.client else "",
+        )
+        uploads.create_or_replace(entry)
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
 
 
 def _prepare_pdf_for_print(file_path: Path, pdf_password: Optional[str]) -> Path:

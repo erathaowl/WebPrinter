@@ -113,6 +113,12 @@ Quindi tenta di abilitare la coda, accettare i job e impostarla come predefinita
 
 Lo stato del job viene aggiornato ogni **2 secondi**, fino al completamento o all'errore. Il monitor viene caricato all'apertura della pagina e al cambio stampante, poi aggiornato ogni **30 secondi**; il pulsante accanto alla data dell'ultimo aggiornamento consente di disattivare o riattivare il refresh automatico.
 
+### Stampare dal menu Condividi di iOS
+
+Nell’app **Comandi Rapidi**, crea un comando chiamato **Stampa con WebPrinter**. In **Dettagli**, attiva **Mostra in Condivisione** e seleziona **File**, **PDF** e **Immagini** come tipi di input. Aggiungi l’azione **URL** con `http://192.168.1.50:8000/print`, sostituendo indirizzo e porta con quelli del server WebPrinter sulla tua rete fidata. Aggiungi **Ottieni contenuti dell’URL** usando quell’URL, imposta **Metodo** su `POST` e **Corpo della richiesta** su **Modulo**, quindi aggiungi due campi: `file` (tipo **File**, valore **Input comando rapido**) e `printer` (tipo **Testo**, nome esatto della stampante mostrato in WebPrinter). Aggiungi **Mostra risultato** per visualizzare la risposta del server. Per stampare una copia in bianco e nero, seleziona un solo file supportato e tocca **Condividi → Stampa con WebPrinter**. La risposta `queued` conferma l’inserimento in coda, non la stampa fisica.
+
+Campi **Testo** facoltativi: `copies` (da `1` a `99`, predefinito `1`), `color_mode` (`bw` o `color`, predefinito `bw`), `duplex` (`true` o `false`, predefinito `false`) e `image_mode` (`fit` o `fill`, predefinito `fit`). Il comando usa l’impostazione di archiviazione predefinita del server. Per i PDF protetti da password usa l’interfaccia web. Converti le foto HEIC in JPEG prima di inviarle.
+
 ## Archiviazione permanente
 
 Il salvataggio permanente è disabilitato per impostazione predefinita. `WEBPRINTER_ARCHIVE_MODE` controlla la scelta disponibile:

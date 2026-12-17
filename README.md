@@ -113,6 +113,12 @@ It then attempts to enable the queue, accept jobs, and set it as the default, an
 
 Job status refreshes every **2 seconds** until completion or failure. The monitor loads when the page opens and when the printer changes, then refreshes every **30 seconds**; the button beside the last-update timestamp toggles automatic refresh off or on.
 
+### Print from the iOS Share Sheet
+
+In **Shortcuts**, create a shortcut named **Print with WebPrinter**. In **Details**, enable **Show in Share Sheet** and set the input types to **Files**, **PDFs**, and **Images**. Add **URL** with `http://192.168.1.50:8000/print`, replacing the address and port with those of your WebPrinter server on a trusted network. Add **Get Contents of URL** using that URL, set **Method** to `POST` and **Request Body** to **Form**, then add two fields: `file` (type **File**, value **Shortcut Input**) and `printer` (type **Text**, the exact printer name shown in WebPrinter). Add **Show Result** to display the server’s response. To print one black-and-white copy, select a single supported file and tap **Share → Print with WebPrinter**. A `queued` response confirms submission, not physical printing.
+
+Optional **Text** fields: `copies` (`1`–`99`, default `1`), `color_mode` (`bw` or `color`, default `bw`), `duplex` (`true` or `false`, default `false`), and `image_mode` (`fit` or `fill`, default `fit`). The shortcut uses the server’s default archive setting. For password-protected PDFs, use the web interface. Convert HEIC photos to JPEG before sending them.
+
 ## Permanent job archives
 
 Permanent archiving is disabled by default. `WEBPRINTER_ARCHIVE_MODE` controls how it works:
