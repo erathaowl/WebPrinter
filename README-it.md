@@ -48,7 +48,7 @@ L'immagine pronta all'uso è pubblicata su [GitHub Container Registry](https://g
 docker pull ghcr.io/erathaowl/webprinter:latest
 ```
 
-Le immagini sono compilate per `linux/amd64` e `linux/arm64`. Puoi selezionare una versione pubblicata usando un tag come `ghcr.io/erathaowl/webprinter:1.2.0` (senza prefisso `v`). Il tag `latest` segue l'ultima build pubblicata da `master`; `sha-<commit>` identifica una build specifica. I tag di versione vengono aggiornati quando la stessa versione applicativa viene ricompilata. È necessaria una stampante IPP raggiungibile dalla rete del container, compatibile con il modello driverless `everywhere` di CUPS.
+Le immagini sono compilate per `linux/amd64` e `linux/arm64`. Puoi selezionare una versione pubblicata usando un tag come `ghcr.io/erathaowl/webprinter:1.4.5` (senza prefisso `v`). Il tag `latest` segue l'ultima build pubblicata da `master`; `sha-<commit>` identifica una build specifica. I tag di versione vengono aggiornati quando la stessa versione applicativa viene ricompilata. È necessaria una stampante IPP raggiungibile dalla rete del container, compatibile con il modello driverless `everywhere` di CUPS.
 
 ### Docker Compose (consigliato)
 
@@ -67,7 +67,7 @@ Serve Docker con il plugin Compose.
 
    | Variabile | Descrizione |
    | --- | --- |
-   | `WEBPRINTER_IMAGE_TAG` | Tag dell'immagine pubblicata (predefinito: `latest`); usa `1.2.0` o un tag SHA pubblicato per selezionare una build. |
+   | `WEBPRINTER_IMAGE_TAG` | Tag dell'immagine pubblicata (predefinito: `latest`); usa `1.4.5` o un tag SHA pubblicato per selezionare una build. |
    | `PRINTER_NAME` | Nome della coda CUPS da creare, ad esempio `Office_IPP` (obbligatorio). |
    | `PRINTER_ADDRESS` | URI della stampante, ad esempio `ipp://192.168.1.50/ipp/print` (obbligatorio). |
    | `APP_PORT` | Porta HTTP pubblicata sull'host (predefinita: `8000`). |
