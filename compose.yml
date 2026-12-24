@@ -1,6 +1,6 @@
 services:
   webprinter:
-    image: ghcr.io/erathaowl/webprinter:latest
+    image: ghcr.io/erathaowl/webprinter:${WEBPRINTER_IMAGE_TAG:-latest}
     # build:
     #   context: .
     #   dockerfile: Dockerfile

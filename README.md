@@ -48,17 +48,26 @@ The ready-to-use image is published on [GitHub Container Registry](https://githu
 docker pull ghcr.io/erathaowl/webprinter:latest
 ```
 
-You can pin a release using a version tag, for example `ghcr.io/erathaowl/webprinter:v1.2.0`. The container requires an IPP printer reachable from its network, compatible with the CUPS `everywhere` driverless model.
+Images are built for `linux/amd64` and `linux/arm64`. You can select a published application version using a tag such as `ghcr.io/erathaowl/webprinter:1.2.0` (without a `v` prefix). The `latest` tag tracks the latest published build from `master`; `sha-<commit>` identifies a specific build. Version tags are updated when the same application version is rebuilt. The container requires an IPP printer reachable from its network, compatible with the CUPS `everywhere` driverless model.
 
 ### Docker Compose (recommended)
 
 You need Docker with the Compose plugin.
 
-1. Copy `.env.example` to `.env`.
+1. Clone the repository and prepare the configuration:
+
+   ```bash
+   git clone https://github.com/erathaowl/WebPrinter.git
+   cd WebPrinter
+   cp .env.example .env
+   ```
+
+   For an installation without Git, download only [`compose.yml`](compose.yml) and [`.env.example`](.env.example) into the same directory, then copy `.env.example` to `.env`.
 2. Configure the variables:
 
    | Variable | Description |
    | --- | --- |
+   | `WEBPRINTER_IMAGE_TAG` | Published image tag (default: `latest`); use `1.2.0` or a published SHA tag to select a build. |
    | `PRINTER_NAME` | Name of the CUPS queue to create, such as `Office_IPP` (required). |
    | `PRINTER_ADDRESS` | Printer URI, such as `ipp://192.168.1.50/ipp/print` (required). |
    | `APP_PORT` | HTTP port published on the host (default: `8000`). |
@@ -75,7 +84,19 @@ You need Docker with the Compose plugin.
    docker compose up -d
    ```
 
-The supplied `compose.yml` uses `ghcr.io/erathaowl/webprinter:latest`. To build locally instead, comment out `image:`, uncomment the `build:` section and run `docker compose up -d --build`.
+The supplied [`compose.yml`](compose.yml) uses the GHCR image and persists data in a named volume. Open <http://localhost:8000> or use the Docker host's address and configured port.
+
+To update or switch versions, set `WEBPRINTER_IMAGE_TAG` in `.env`, then run:
+
+```bash
+docker compose pull
+docker compose up -d
+docker compose logs -f webprinter
+```
+
+Stop the service with `docker compose down`. The named volume is retained; `docker compose down -v` deletes it and its stored data.
+
+To build locally from a cloned repository, comment out `image:`, uncomment the `build:` section and run `docker compose up -d --build`.
 
 ### Docker CLI
 
@@ -88,6 +109,8 @@ docker run -d \
   -p 8000:8000 \
   -e PRINTER_NAME=Office_IPP \
   -e PRINTER_ADDRESS=ipp://192.168.1.50/ipp/print \
+  -e WEBPRINTER_DATA_DIR=/app/data \
+  -v webprinter_data:/app/data \
   ghcr.io/erathaowl/webprinter:latest
 ```
 
@@ -101,7 +124,7 @@ The container installs CUPS tools and filters, starts `cupsd`, waits for it to b
 lpadmin -E -p "$PRINTER_NAME" -v "$PRINTER_ADDRESS" -m everywhere
 ```
 
-It then attempts to enable the queue, accept jobs, and set it as the default, and starts Uvicorn on `0.0.0.0:8000`. In the current Compose configuration, `APP_PORT` in `.env` only changes the host port: the internal port remains `8000`. Docker volume `webprinter_data` persists SQLite and uploads in `/app/data`. CUPS configuration is not persisted.
+It then attempts to enable the queue, accept jobs, and set it as the default, and starts Uvicorn on `0.0.0.0:8000`. In the current Compose configuration, `APP_PORT` in `.env` only changes the host port: the internal port remains `8000`. The named volume persists SQLite, uploads and archives stored under `/app/data` (Compose normally prefixes the volume name with the project name). Deploy WebPrinter on a trusted network. CUPS configuration is not persisted.
 
 ## Usage
 
