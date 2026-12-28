@@ -48,7 +48,7 @@ The ready-to-use image is published on [GitHub Container Registry](https://githu
 docker pull ghcr.io/erathaowl/webprinter:latest
 ```
 
-Images are built for `linux/amd64` and `linux/arm64`. You can select a published application version using a tag such as `ghcr.io/erathaowl/webprinter:1.4.5` (without a `v` prefix). The `latest` tag tracks the latest published build from `master`; `sha-<commit>` identifies a specific build. Version tags are updated when the same application version is rebuilt. The container requires an IPP printer reachable from its network, compatible with the CUPS `everywhere` driverless model.
+Images are built for `linux/amd64` and `linux/arm64`. You can select a published application version using a tag such as `ghcr.io/erathaowl/webprinter:1.4.6` (without a `v` prefix). The `latest` tag tracks the latest published build from `master`; `sha-<commit>` identifies a specific build. Version tags are updated when the same application version is rebuilt. The container requires an IPP printer reachable from its network, compatible with the CUPS `everywhere` driverless model.
 
 ### Docker Compose (recommended)
 
@@ -67,7 +67,7 @@ You need Docker with the Compose plugin.
 
    | Variable | Description |
    | --- | --- |
-   | `WEBPRINTER_IMAGE_TAG` | Published image tag (default: `latest`); use `1.4.5` or a published SHA tag to select a build. |
+   | `WEBPRINTER_IMAGE_TAG` | Published image tag (default: `latest`); use `1.4.6` or a published SHA tag to select a build. |
    | `PRINTER_NAME` | Name of the CUPS queue to create, such as `Office_IPP` (required). |
    | `PRINTER_ADDRESS` | Printer URI, such as `ipp://192.168.1.50/ipp/print` (required). |
    | `APP_PORT` | HTTP port published on the host (default: `8000`). |
@@ -177,7 +177,24 @@ Safari may share the HTML viewer instead of the PDF. For direct PDF links, creat
 3. For the first run, add **Quick Look** for `Document` and verify that it is the PDF, not a login page. If authentication is required, save the PDF to Files and use the original shortcut.
 4. Keep the server URL and the second **Get Contents of URL** action (`POST`, **Form**). Set the **File** field `file` to `Document`, not **Shortcut Input** or the URL. Show the **POST** result.
 
-### Downloading embedded documents by URL
+### Dry runs for iOS and web printing
+
+Starting with 1.4.6, set `WEBPRINTER_DRY_RUN=true` in the supplied Compose project's `.env`. For custom Compose files add `WEBPRINTER_DRY_RUN: "true"` under `services.webprinter.environment`. The default is `false`. Keep your printer configured and let active jobs finish before recreating the container.
+
+```sh
+docker compose up -d --force-recreate webprinter
+docker logs -f webprinter
+```
+
+Dry runs apply to **all clients**. WebPrinter checks the printer, downloads and validates documents, then prepares the usual print PDF. It saves the backend input in `/tmp/webprinter-dry-run-<id>/<job_id>.pdf` and skips spooler submission. Copies, color and duplex are printer options recorded in the logs. Dry runs automatically enable debug logging. Setting only `WEBPRINTER_DEBUG=true` keeps physical printing enabled.
+
+`POST /print` waits for the file and returns **HTTP 409** with `status: dry_run`, `job_id` and the path in `detail`. Shortcuts may report this as an HTTP error. Rendering or write failures return 500. Validation and download errors retain their usual responses. Normal printing returns 202 with status `queued`. The web UI displays “Simulazione” and enabled archive reports record `dry_run`.
+
+Copy the PDF using the logged path, for example `docker cp webprinter:/tmp/webprinter-dry-run-ABC/123.pdf ./test.pdf`. Files accumulate until manually removed or the container is recreated. Protect the PDFs, including decrypted documents, and the logs, which may contain private URLs and the first 8 KiB of uploaded text. Set both flags to `false` and recreate the container when finished. Separately configured archives retain their own storage policy.
+
+### Downloading documents by URL
+
+Safari can send a multipart `file` to `POST /print` as TXT, HTML or HTM whose only visible text is an HTTP(S) URL such as `https://example.org/photo.jpg?size=large`. WebPrinter identifies the format from the path extension, ignoring query and fragment for detection. An HTML link with visible text matching its `href` also works. Additional text, multiple links and missing or unknown extensions keep ordinary text printing. A blocked supported format or failed download returns 400 without printing the link. This feature applies only to `/print`.
 
 When `POST /print` receives an HTML file without visible text and with a single `<embed type="application/pdf" src="https://…">`, WebPrinter can download the document before queueing it. The format comes from `type` or, if missing or `application/octet-stream`, the URL path extension. Links need no file extension when `type` is provided. There is no separate `url` field. Regular HTML still prints as text, and links inside a downloaded document are not followed.
 
@@ -185,7 +202,7 @@ Set these variables in `.env`, then recreate the container with `docker compose 
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `WEBPRINTER_FETCH_EMBEDDED_PDF` | `true` | Enables the fallback for all allowed formats. With `false`, the file is treated as ordinary HTML. |
+| `WEBPRINTER_FETCH_EMBEDDED_PDF` | `true` | Enables the fallback for all allowed formats. With `false`, the file is treated as ordinary text. |
 | `WEBPRINTER_URL_ALLOWED_TYPES` | `*` | All printable formats or a comma-separated list such as `pdf,jpg,png`. |
 | `WEBPRINTER_URL_HTTPS_ONLY` | `true` | Set to `false` to also allow unencrypted HTTP. |
 | `WEBPRINTER_URL_STANDARD_PORTS_ONLY` | `true` | Restricts HTTPS to port 443 and HTTP to 80. `false` allows custom ports. |
@@ -193,7 +210,7 @@ Set these variables in `.env`, then recreate the container with `docker compose 
 | `WEBPRINTER_URL_PUBLIC_ONLY` | `true` | Set to `false` to also allow private IPv4 networks (RFC 1918) and IPv6 ULA. Loopback, link-local and multicast remain blocked. |
 | `WEBPRINTER_URL_MAX_REDIRECTS` | `0` | Maximum redirects. `0` blocks redirects. Each destination is checked again. |
 | `WEBPRINTER_URL_MAX_MIB` | `25` | Maximum download size in MiB. |
-| `WEBPRINTER_URL_MAX_VIEWER_KIB` | `64` | Maximum viewer page size in KiB. Larger pages are treated as ordinary HTML. |
+| `WEBPRINTER_URL_MAX_VIEWER_KIB` | `64` | Maximum TXT or HTML size for URL detection in KiB. Larger files are treated as ordinary text. |
 | `WEBPRINTER_URL_SOCKET_TIMEOUT` | `10` | Seconds to wait for connection and socket operations. |
 | `WEBPRINTER_URL_DOWNLOAD_TIMEOUT` | `30` | Seconds to read the response body, checked after each chunk. |
 | `WEBPRINTER_URL_VALIDATE_CONTENT` | `true` | Checks PDF signatures, image formats and UTF-8 text. `false` skips only these additional checks, not the type list or normal pre-print PDF checks. |

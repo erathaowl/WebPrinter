@@ -10,6 +10,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import tempfile
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
@@ -53,8 +54,9 @@ MAX_BATCH_FILES = 50
 FETCH_EMBEDDED_PDF = os.getenv("WEBPRINTER_FETCH_EMBEDDED_PDF", "true").lower() == "true"
 URL_POLICY = URLPolicy.from_env()
 UPLOAD_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{8,64}$")
-TERMINAL_STATUSES = {"completed", "failed"}
+TERMINAL_STATUSES = {"completed", "failed", "dry_run"}
 STATUS_LABELS = {
+    "dry_run": "Simulazione",
     "queued": "In coda",
     "preparing": "Preparazione",
     "printing": "In stampa",
@@ -143,11 +145,18 @@ app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="stat
 COOKIE_NAME = "webprinter_session"
 COOKIE_MAX_AGE = 30 * 24 * 60 * 60
 logger = logging.getLogger("webprinter")
-DEBUG_UPLOADS = os.getenv("WEBPRINTER_DEBUG", "").lower() in {"1", "true", "yes", "on"}
+dry_run_setting = os.getenv("WEBPRINTER_DRY_RUN", "false").strip().lower()
+if dry_run_setting not in {"0", "1", "false", "true", "no", "yes", "off", "on"}:
+    raise ValueError("Invalid WEBPRINTER_DRY_RUN setting")
+DRY_RUN = dry_run_setting in {"1", "true", "yes", "on"}
+DRY_RUN_DIR = Path(tempfile.mkdtemp(prefix="webprinter-dry-run-")) if DRY_RUN else None
+DEBUG_UPLOADS = DRY_RUN or os.getenv("WEBPRINTER_DEBUG", "").lower() in {"1", "true", "yes", "on"}
 if DEBUG_UPLOADS:
     logger.setLevel(logging.DEBUG)
     logger.addHandler(logging.StreamHandler())
     logger.propagate = False
+    if DRY_RUN:
+        logger.warning("Dry run enabled. Printing disabled. PDF directory: %s", DRY_RUN_DIR)
 jobs = JobRegistry()
 uploads = UploadRegistry()
 archive_config = ArchiveConfig.from_env()
@@ -317,9 +326,10 @@ def create_job(
     return HTMLResponse(html, headers={"HX-Trigger": "print-batch-accepted"})
 
 
-@app.post("/print", status_code=202)
+@app.post("/print", status_code=202, responses={409: {"description": "Dry run saved, printing disabled"}})
 def print_file(
     request: Request,
+    response: Response,
     file: list[UploadFile] = File(...),
     printer: Optional[str] = Form(None),
     color_mode: str = Form("bw"),
@@ -341,8 +351,10 @@ def print_file(
         (job,) = _queue_jobs(
             request, [upload_id], printer, color_mode, copies, duplex,
             image_mode, pdf_passwords="{}", archive_job=archive_config.default_enabled,
+            synchronous=DRY_RUN,
         )
     except ValueError as exc:
+        logger.debug("Direct upload=%s rejected: %s", upload_id, exc, exc_info=True)
         raise HTTPException(400, str(exc)) from exc
     except (PrintBackendError, OSError) as exc:
         logger.exception("Direct print submission failed")
@@ -352,6 +364,11 @@ def print_file(
         rejected = uploads.pop(upload_id, request.state.session_id)
         if rejected:
             _cleanup_file_paths(rejected.stored_path)
+    if DRY_RUN:
+        if job.status != "dry_run":
+            raise HTTPException(500, "Dry run failed. No document printed.")
+        response.status_code = 409
+        return {"job_id": job.id, "status": "dry_run", "detail": job.message}
     return {"job_id": job.id, "status": "queued"}
 
 
@@ -365,6 +382,7 @@ def _queue_jobs(
     image_mode: str,
     pdf_passwords: str,
     archive_job: bool,
+    synchronous: bool = False,
 ) -> list[PrintJob]:
     """Validate staged documents and transfer them to the print workers."""
     prepared_paths: list[tuple[Path, Path]] = []
@@ -401,6 +419,7 @@ def _queue_jobs(
         for entry in entries:
             source = entry.stored_path
             assert source is not None
+            logger.debug("Preparing upload=%s format=%s bytes=%s", entry.id, source.suffix, entry.uploaded_bytes)
             prepared = _prepare_pdf_for_print(source, passwords.get(entry.id))
             prepared_paths.append((source, prepared))
 
@@ -452,7 +471,10 @@ def _queue_jobs(
             jobs.create(job)
             logger.debug("Queuing job=%s upload=%s printer=%r format=%s", job.id, entry.id, printer, prepared.suffix)
             try:
-                executor.submit(process_print_job, job.id)
+                if synchronous:
+                    process_print_job(job.id)
+                else:
+                    executor.submit(process_print_job, job.id)
             except RuntimeError as exc:
                 # The entire batch was reserved, but only submitted workers own files.
                 for original, pending in prepared_paths[len(queued_jobs):]:
@@ -674,8 +696,10 @@ def process_print_job(job_id: str) -> None:
         source_path = snapshot.stored_path or Path()
         extension = source_path.suffix.lower()
         if extension in IMAGE_EXTENSIONS:
+            logger.debug("Rendering image job=%s mode=%s", job_id, snapshot.image_mode)
             generated_pdf = prepare_image_pdf(source_path, snapshot.image_mode)
         elif extension in TEXT_EXTENSIONS:
+            logger.debug("Rendering text job=%s", job_id)
             generated_pdf = prepare_text_pdf(source_path)
 
         options = PrintOptions(
@@ -684,6 +708,18 @@ def process_print_job(job_id: str) -> None:
             color=snapshot.color_mode == "color",
             duplex=snapshot.duplex,
         )
+        if DRY_RUN:
+            output = DRY_RUN_DIR / f"{job_id}.pdf"
+            logger.debug("Dry run job=%s source=%s mode=%s options=%r", job_id, extension, snapshot.image_mode, options)
+            try:
+                shutil.copyfile(generated_pdf or source_path, output)
+            except OSError:
+                output.unlink(missing_ok=True)
+                raise
+            logger.info("Dry run job=%s saved=%s bytes=%d", job_id, output, output.stat().st_size)
+            jobs.update(job_id, status="dry_run", progress=100,
+                        message=f"Simulazione completata. PDF salvato in {output}. Nessuna stampa inviata.")
+            return
         printer_job_id = printer_backend.print_file(
             file_path=generated_pdf or source_path,
             options=options,
@@ -834,13 +870,15 @@ def _stage_document(request: Request, file: UploadFile, upload_id: str) -> None:
         )
     embedded = None
     mime_type = "application/pdf" if is_pdf else file.content_type or "application/octet-stream"
-    if FETCH_EMBEDDED_PDF and Path(filename).suffix.lower() in {".html", ".htm"}:
-        embedded = viewer_document(file.file, URL_POLICY)
+    suffix = Path(filename).suffix.lower()
+    if FETCH_EMBEDDED_PDF and suffix in {".html", ".htm", ".txt"}:
+        embedded = viewer_document(file.file, URL_POLICY, html=suffix != ".txt")
+        logger.debug("Direct upload=%s URL document=%s", upload_id, bool(embedded))
         if embedded:
             url, extension = embedded
             filename = str(Path(filename).with_suffix(f".{extension}"))
             mime_type = MIME_TYPES[extension]
-            logger.debug("Direct upload=%s downloading embedded %s", upload_id, extension)
+            logger.debug("Direct upload=%s downloading %s", upload_id, extension)
     safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", filename)
     path = UPLOAD_DIR / f"{upload_id}_{safe_name}"
     try:

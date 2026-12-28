@@ -186,14 +186,14 @@ class ArchiveManager:
             report_file = location / "report.json"
             report = json.loads(report_file.read_text(encoding="utf-8"))
             document = next(item for item in report["files"] if item["job_id"] == job_id)
-            document["status"] = "submitted" if status == "completed" else "failed"
+            document["status"] = {"completed": "submitted", "dry_run": "dry_run"}.get(status, "failed")
             document["printer_job_id"] = printer_job_id
             document["error"] = error
 
             statuses = {item["status"] for item in report["files"]}
-            if statuses <= {"submitted", "failed"}:
-                if statuses == {"submitted"}:
-                    report["status"] = "submitted"
+            if statuses <= {"submitted", "failed", "dry_run"}:
+                if statuses in ({"submitted"}, {"dry_run"}):
+                    report["status"] = document["status"]
                 elif statuses == {"failed"}:
                     report["status"] = "failed"
                 else:

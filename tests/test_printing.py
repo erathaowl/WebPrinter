@@ -679,3 +679,89 @@ def test_printer_monitor_escapes_error_output(service, monkeypatch, tmp_path):
     assert response.status_code == 200
     assert "<script>" not in response.text
     assert "&lt;script&gt;" in response.text
+
+
+@pytest.mark.parametrize("name", ["share.txt", "share.html", "share.htm"])
+def test_safari_image_dry_run(service, monkeypatch, tmp_path, name):
+    client, backend, queue = service
+    monkeypatch.setattr(application, "DRY_RUN", True)
+    monkeypatch.setattr(application, "DRY_RUN_DIR", tmp_path)
+    url = "https://example.org/a.png?x=3"
+
+    def fetch(target, extension, policy, destination):
+        assert (target, extension) == (url, "png")
+        destination.write(png_bytes())
+
+    monkeypatch.setattr(embedded_document, "_request", fetch)
+    content = url if name.endswith(".txt") else f"<p>{url}</p>"
+    response = client.post("/print", files={"file": (name, content)})
+    assert response.status_code == 409
+    assert response.json()["status"] == "dry_run"
+    job = application.jobs.get(response.json()["job_id"])
+    output = tmp_path / f"{job.id}.pdf"
+    assert job.filename == "share.png" and not job.stored_path.exists()
+    assert str(output) in response.json()["detail"]
+    assert PdfReader(output).pages[0].images
+    assert not backend.printed and not queue.job_ids
+
+
+def test_url_only_normal_print_and_disabled_download(service, monkeypatch):
+    client, backend, queue = service
+    files = {"file": ("note.txt", b"https://example.org/doc.txt")}
+    def download(url, extension, policy, destination):
+        destination.write(b"hello")
+
+    fetch = MagicMock(side_effect=download)
+    monkeypatch.setattr(embedded_document, "_request", fetch)
+    assert client.post("/print", files=files).status_code == 202
+    application.process_print_job(queue.job_ids[0])
+    assert "hello" in backend.printed[0][1].pages[0].extract_text()
+    monkeypatch.setattr(application, "FETCH_EMBEDDED_PDF", False)
+    assert client.post("/print", files=files).status_code == 202
+    assert application.jobs.get(queue.job_ids[1]).stored_path.read_bytes() == files["file"][1]
+    fetch.assert_called_once()
+
+
+def test_url_only_rejected_download(service, monkeypatch):
+    client, backend, queue = service
+    fetch = MagicMock(side_effect=ValueError("Invalid response"))
+    monkeypatch.setattr(embedded_document, "_request", fetch)
+    result = client.post("/print", files={"file": ("share.txt", b"https://example.org/a.jpg")})
+    assert result.status_code == 400
+    assert not backend.printed and not queue.job_ids
+
+
+def test_web_dry_run(service, monkeypatch, tmp_path):
+    client, backend, queue = service
+    monkeypatch.setattr(application, "DRY_RUN", True)
+    monkeypatch.setattr(application, "DRY_RUN_DIR", tmp_path)
+    upload(client, "note.txt", b"sample", "dryrun0001")
+    submit(client, ["dryrun0001"])
+    job_id = queue.job_ids[0]
+    application.process_print_job(job_id)
+    assert not backend.printed
+    assert "sample" in PdfReader(tmp_path / f"{job_id}.pdf").pages[0].extract_text()
+    assert "Simulazione" in client.get(f"/jobs/{job_id}").text
+
+
+def test_dry_run_write_failure(service, monkeypatch, tmp_path):
+    client, backend, queue = service
+    monkeypatch.setattr(application, "DRY_RUN", True)
+    monkeypatch.setattr(application, "DRY_RUN_DIR", tmp_path / "missing")
+    result = client.post("/print", files={"file": ("note.txt", b"hello")})
+    assert result.status_code == 500
+    assert not backend.printed and not queue.job_ids
+
+
+def test_dry_run_original_pdf(service, monkeypatch, tmp_path):
+    client, backend, queue = service
+    monkeypatch.setattr(application, "DRY_RUN", True)
+    monkeypatch.setattr(application, "DRY_RUN_DIR", tmp_path)
+    stream = io.BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(width=100, height=200)
+    writer.write(stream)
+    result = client.post("/print", files={"file": ("sample.pdf", stream.getvalue())})
+    assert result.status_code == 409
+    assert (tmp_path / f"{result.json()['job_id']}.pdf").read_bytes() == stream.getvalue()
+    assert not backend.printed and not queue.job_ids

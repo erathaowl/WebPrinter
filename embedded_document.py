@@ -2,6 +2,7 @@
 
 import http.client
 import ipaddress
+import logging
 import os
 import socket
 import ssl
@@ -15,6 +16,8 @@ from urllib.parse import urljoin, urlsplit
 
 from PIL import Image, UnidentifiedImageError
 
+
+logger = logging.getLogger("webprinter")
 
 MIME_TYPES = {
     "pdf": "application/pdf", "txt": "text/plain", "md": "text/markdown", "html": "text/html",
@@ -91,12 +94,15 @@ class _ViewerParser(HTMLParser):
     def __init__(self):
         super().__init__()
         self.embeds = []
-        self.has_text = False
+        self.text = []
+        self.links = []
         self.hidden = False
 
     def handle_starttag(self, tag, attrs):
         if tag in {"style", "script", "title"}:
             self.hidden = True
+        if tag == "a":
+            self.links.append(dict(attrs).get("href"))
         if tag == "embed":
             self.embeds.append(dict(attrs))
 
@@ -106,27 +112,42 @@ class _ViewerParser(HTMLParser):
 
     def handle_data(self, data):
         if not self.hidden and data.strip():
-            self.has_text = True
+            self.text.append(data.strip())
 
 
-def viewer_document(source: BinaryIO, policy: URLPolicy) -> tuple[str, str] | None:
+def viewer_document(source: BinaryIO, policy: URLPolicy, *, html: bool = True) -> tuple[str, str] | None:
     page = source.read(policy.viewer_bytes + 1)
     source.seek(0)
     if len(page) > policy.viewer_bytes:
         return None
+    content = page.decode("utf-8-sig", errors="replace").strip()
     parser = _ViewerParser()
-    parser.feed(page.decode("utf-8-sig", errors="replace"))
-    parser.close()
-    if parser.has_text or len(parser.embeds) != 1:
-        return None
-    embed = parser.embeds[0]
-    url = embed.get("src")
-    if not url:
-        return None
-    mime = (embed.get("type") or "").split(";")[0].strip().lower()
-    if not mime or mime == "application/octet-stream":
-        mime = Path(urlsplit(url).path).suffix
-    extension = _file_type(mime)
+    if html:
+        parser.feed(content)
+        parser.close()
+        content = " ".join(parser.text)
+
+    if parser.embeds:
+        if content or len(parser.embeds) != 1:
+            return None
+        embed = parser.embeds[0]
+        url = embed.get("src")
+        if not url:
+            return None
+        mime = (embed.get("type") or "").split(";")[0].strip().lower()
+        if not mime or mime == "application/octet-stream":
+            mime = Path(urlsplit(url).path).suffix
+        extension = _file_type(mime)
+    else:
+        url = content
+        if not url.lower().startswith(("https://", "http://")) or len(url.split()) != 1:
+            return None
+        if parser.links and parser.links != [url]:
+            return None
+        parts = urlsplit(url)
+        extension = _file_type(Path(parts.path).suffix)
+        if not parts.hostname or extension not in MIME_TYPES:
+            return None
     if extension not in policy.allowed_types:
         raise ValueError("Tipo di documento non consentito per il download da URL.")
     return url, extension
@@ -179,6 +200,7 @@ def _request(url: str, extension: str, policy: URLPolicy, destination: BinaryIO)
             connection.sock = context.wrap_socket(raw, server_hostname=host) if secure else raw
             connection.request("GET", target, headers={"Accept": MIME_TYPES[extension]})
             with connection.getresponse() as response:
+                logger.debug("Download host=%s HTTP=%s bytes=%s type=%s", host, response.status, response.length, response.getheader("Content-Type"))
                 if response.status in {301, 302, 303, 307, 308} and response.getheader("Location"):
                     return urljoin(url, response.getheader("Location"))
                 if response.status != 200:

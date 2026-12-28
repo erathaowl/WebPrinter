@@ -341,3 +341,14 @@ def test_incomplete_batch_is_marked_interrupted_after_restart(archive_service):
 def test_pdf_password_flag_defaults_off():
     assert ArchiveConfig().pdf_passwords is False
     assert ArchiveConfig.from_env().mode in {"disabled", "opt_in", "opt_out", "always"}
+
+
+def test_dry_run_archive(archive_service, monkeypatch, tmp_path):
+    client, _, executor, configure = archive_service
+    manager = configure("always")
+    monkeypatch.setattr(application, "DRY_RUN", True)
+    monkeypatch.setattr(application, "DRY_RUN_DIR", tmp_path)
+    result = client.post("/print", files={"file": ("note.txt", b"hello")}, data={"printer": "TestPrinter"})
+    assert result.status_code == 409
+    report = json.loads(next(manager.config.directory.glob("jobs/*/report.json")).read_text())
+    assert report["status"] == report["files"][0]["status"] == "dry_run"

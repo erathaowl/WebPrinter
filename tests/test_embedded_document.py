@@ -200,3 +200,28 @@ def test_content_validation(policy, network):
         download(policy, extension="jpg")
     with pytest.raises(ValueError):
         download(policy, extension="txt")
+
+
+@pytest.mark.parametrize("data,html", [
+    (b"\xef\xbb\xbf  https://example.org/a.JPEG?k=1&x=2#p\r\n", False),
+    (b"<title>Image</title><p>https://example.org/a.JPEG?k=1&amp;x=2#p</p>", True),
+    (b'<a href="https://example.org/a.JPEG?k=1&amp;x=2#p">https://example.org/a.JPEG?k=1&amp;x=2#p</a>', True),
+])
+def test_url_only(policy, data, html):
+    source = io.BytesIO(data)
+    assert documents.viewer_document(source, policy, html=html) == ("https://example.org/a.JPEG?k=1&x=2#p", "jpg")
+    assert source.read() == data
+    with pytest.raises(ValueError, match="non consentito"):
+        documents.viewer_document(io.BytesIO(data), replace(policy, allowed_types={"pdf"}), html=html)
+
+
+@pytest.mark.parametrize("data", [
+    b"See https://example.org/doc.pdf", b"https://example.org/a.jpg\nhttps://example.org/b.jpg",
+    b"https://example.org/a.exe", b"https://example.org/download?file=a.png",
+    b"<p>https://example.org/a.jpg</p><p>https://example.org/b.jpg</p>",
+    b'<a href="https://example.org/b.jpg">https://example.org/a.jpg</a>',
+    b'<a href="https://example.org/a.jpg">Photo</a>',
+])
+def test_ordinary_content(policy, data):
+    assert documents.viewer_document(io.BytesIO(data), policy) is None
+    assert documents.viewer_document(io.BytesIO(data), policy, html=False) is None
