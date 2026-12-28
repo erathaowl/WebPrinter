@@ -4,8 +4,13 @@
 
 Applicazione web Python basata su FastAPI per caricare documenti e inviarli alle stampanti configurate sul server. L'interfaccia, attualmente in italiano, usa HTML, AlpineJS e HTMX.
 
+> **Aggiornamento alla [1.4.8](docs/releases/v1.4.8.md)**
+>
+> La variabile `WEBPRINTER_DRY_RUN` viene ignorata. Prima di fare una prova, aggiungi `dry_run=true` al modulo di `POST /print` oppure apri `/?dry_run=true` nel browser. Senza questo parametro il documento viene inviato alla stampante.
+
 ## Funzionalità
 
+- Stampa diretta da iOS con chiave API facoltativa e simulazione per singolo invio.
 - Caricamento contemporaneo di più file (fino a tre alla volta) a blocchi, con avanzamento complessivo, anteprima ed eliminazione singola. Ogni lotto supporta fino a 50 file.
 - Formati accettati: `.pdf`, `.txt`, `.md`, `.html`, `.htm`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.bmp`, `.tif`, `.tiff`, `.webp`, `.heic`, `.heif`.
 - Anteprima dopo il caricamento, espandibile e ridimensionabile, per immagini, PDF e testo; la visualizzazione dipende dal supporto del browser.
@@ -48,7 +53,7 @@ L'immagine pronta all'uso è pubblicata su [GitHub Container Registry](https://g
 docker pull ghcr.io/erathaowl/webprinter:latest
 ```
 
-Le immagini sono compilate per `linux/amd64` e `linux/arm64`. Puoi selezionare una versione pubblicata usando un tag come `ghcr.io/erathaowl/webprinter:1.4.7` (senza prefisso `v`). Il tag `latest` segue l'ultima build pubblicata da `master`; `sha-<commit>` identifica una build specifica. I tag di versione vengono aggiornati quando la stessa versione applicativa viene ricompilata. È necessaria una stampante IPP raggiungibile dalla rete del container, compatibile con il modello driverless `everywhere` di CUPS.
+Le immagini supportano `linux/amd64` e `linux/arm64`. Per bloccare la versione usa `ghcr.io/erathaowl/webprinter:1.4.8`. La release pubblica anche `v1.4.8` e aggiorna `latest`. Le build da branch possono pubblicare tag `sha-<commit>`. Il container richiede una stampante IPP raggiungibile e compatibile con il modello driverless `everywhere` di CUPS.
 
 ### Docker Compose (consigliato)
 
@@ -67,10 +72,12 @@ Serve Docker con il plugin Compose.
 
    | Variabile | Descrizione |
    | --- | --- |
-   | `WEBPRINTER_IMAGE_TAG` | Tag dell'immagine pubblicata (predefinito: `latest`); usa `1.4.7` o un tag SHA pubblicato per selezionare una build. |
+   | `WEBPRINTER_IMAGE_TAG` | Tag dell'immagine pubblicata (predefinito: `latest`); usa `1.4.8` o un tag SHA pubblicato per selezionare una build. |
    | `PRINTER_NAME` | Nome della coda CUPS da creare, ad esempio `Office_IPP` (obbligatorio). |
    | `PRINTER_ADDRESS` | URI della stampante, ad esempio `ipp://192.168.1.50/ipp/print` (obbligatorio). |
    | `APP_PORT` | Porta HTTP pubblicata sull'host (predefinita: `8000`). |
+   | `WEBPRINTER_API_KEY` | Chiave per l’intestazione `X-API-Key` di `POST /print`. Vuota per impostazione predefinita. |
+   | `WEBPRINTER_DEBUG` | Attiva i log dettagliati anche per le stampe reali. Predefinito `false`. |
    | `WEBPRINTER_UPLOAD_TTL_MINUTES` | Minuti prima della cancellazione degli upload inutilizzati (predefinito: `60`). |
    | `WEBPRINTER_ARCHIVE_MODE` | `disabled` (default), `opt_in`, `opt_out`, `always`. |
    | `WEBPRINTER_ARCHIVE_DIR` | Cartella archivio permanente (predefinita: `/app/data/archive`). |
@@ -94,7 +101,7 @@ docker compose up -d
 docker compose logs -f webprinter
 ```
 
-Dalla 1.4.7 il log di avvio (ad esempio `WebPrinter v1.4.7 starting`), il piè di pagina e `info.version` in `/openapi.json` riportano la versione di `pyproject.toml`. Il pacchetto installato la legge dai metadati della wheel. I tag Git e la variabile `WEBPRINTER_VERSION` non la modificano. La pubblicazione si interrompe se il tag di release differisce dalla versione del progetto. Per verificare direttamente il container, esegui `docker compose exec webprinter curl -fsS http://127.0.0.1:8000/ | grep GitHub`.
+Dalla 1.4.7 il log di avvio (ad esempio `WebPrinter v1.4.8 starting`), il piè di pagina e `info.version` in `/openapi.json` riportano la versione di `pyproject.toml`. Il pacchetto installato la legge dai metadati della wheel. I tag Git e la variabile `WEBPRINTER_VERSION` non la modificano. La pubblicazione si interrompe se il tag di release differisce dalla versione del progetto. Per verificare direttamente il container, esegui `docker compose exec webprinter curl -fsS http://127.0.0.1:8000/ | grep GitHub`.
 
 Arresta il servizio con `docker compose down`. Il volume viene conservato; `docker compose down -v` lo elimina insieme ai dati memorizzati.
 
@@ -105,12 +112,14 @@ Per compilare localmente dal repository clonato, commenta `image:`, decommenta l
 In alternativa, puoi avviare l'immagine pubblicata senza Compose:
 
 ```bash
+# Facoltativo: esporta WEBPRINTER_API_KEY nella shell prima di avviare Docker.
 docker run -d \
   --name webprinter \
   --restart unless-stopped \
   -p 8000:8000 \
   -e PRINTER_NAME=Office_IPP \
   -e PRINTER_ADDRESS=ipp://192.168.1.50/ipp/print \
+  -e WEBPRINTER_API_KEY \
   -e WEBPRINTER_DATA_DIR=/app/data \
   -v webprinter_data:/app/data \
   ghcr.io/erathaowl/webprinter:latest
@@ -153,6 +162,7 @@ Lo stato del job viene aggiornato ogni **2 secondi**, fino al completamento o al
    - **Metodo:** `POST`
    - **Corpo della richiesta:** **Modulo**
    - **Aggiungi campo:** inserisci `file` e, se necessario, `printer` come indicato sotto.
+   - Per la prima prova aggiungi `dry_run` come testo con valore `true`. Se il server richiede la chiave, usa HTTPS e aggiungi `X-API-Key` in **Intestazioni** solo nella richiesta a WebPrinter.
 3. **Mostra risultato** → seleziona la risposta di **Ottieni contenuti dell’URL**.
 
 | Campo | Tipo | Valore | Obbligatorio o predefinito |
@@ -165,7 +175,9 @@ Lo stato del job viene aggiornato ogni **2 secondi**, fino al completamento o al
 | `image_mode` | Testo | `fit` (adatta) o `fill` (riempi e ritaglia) | `fit` |
 | `dry_run` | Testo | `true` per simulare solo questo invio | `false` |
 
-#### 3. Stampa
+#### 3. Verifica e stampa
+
+La prova riuscita restituisce HTTP 409 con `status: dry_run`. Per stampare, rimuovi il campo `dry_run` oppure impostalo su `false`.
 
 Seleziona **un solo file** o una foto, anche HEIC, poi tocca **Condividi → Stampa con WebPrinter**. La risposta `queued` indica che il server ha messo il documento in coda, non che la stampa sia terminata.
 
@@ -232,7 +244,7 @@ Configura le seguenti variabili in `.env`, poi ricrea il container con `docker c
 
 Formati ammessi: `pdf`, `txt`, `md`, `html`/`htm`, `png`, `jpg`/`jpeg`, `gif`, `bmp`, `tif`/`tiff`, `webp`, `heic`, `heif`. Sono accettati anche il punto iniziale e i tipi MIME corrispondenti. Esempio: `WEBPRINTER_URL_ALLOWED_TYPES=pdf,image/png` consente solo PDF e PNG. Una lista vuota o con formati sconosciuti impedisce l’avvio. Usa interi positivi per dimensioni e tempi, interi non negativi per i reindirizzamenti. Un tipo non consentito o un download fallito restituisce HTTP 400 senza accodare il lavoro.
 
-**Sicurezza:** abilita i download solo su una rete fidata. Consentire reti private permette ai client di effettuare richieste dal server verso servizi interni. Non vengono inviati cookie di Safari né accettati URL con credenziali. La verifica dei certificati HTTPS resta obbligatoria. Disattiva `WEBPRINTER_DEBUG` dopo le prove: i log possono includere URL privati.
+**Sicurezza:** abilita i download solo su una rete fidata. Consentire reti private permette ai client di effettuare richieste dal server verso servizi interni. Non vengono inviati cookie di Safari né accettati URL con credenziali. La verifica dei certificati HTTPS resta obbligatoria. Anche con `WEBPRINTER_DEBUG=false` le simulazioni possono scrivere URL privati nei log.
 
 ## Archiviazione permanente
 
@@ -257,10 +269,14 @@ Se `WEBPRINTER_ARCHIVE_EXPIRED_UPLOADS=true` e la modalità è `opt_out` oppure 
 - L'adattamento si applica solo alle immagini: vengono convertite in PDF A4 temporanei, con orientamento verticale/orizzontale automatico. **Adatta** lascia un piccolo margine bianco; **Riempi** ritaglia al centro. La stampa senza bordi fisici dipende dalla stampante e dal driver. Per GIF e WebP animati si stampa il primo fotogramma; per i TIFF multipagina si stampano tutte le pagine.
 - Gli upload completati scadono 60 minuti dopo il caricamento, indipendentemente dall'attività del browser; per quelli parziali la scadenza parte dall'ultimo blocco ricevuto. Una pulizia viene eseguita all'avvio e ogni 5 minuti, rimuovendo anche file orfani. Il timeout è configurabile con `WEBPRINTER_UPLOAD_TTL_MINUTES`.
 - Un cookie `HttpOnly` identifica la sessione del browser. Refresh e riapertura della pagina recuperano i file ancora validi. I metadati degli upload sono persistiti in SQLite; i job rimangono in memoria. Usa un solo processo Uvicorn, senza `--workers` multipli. Le password dei PDF vanno reinserite dopo il refresh.
-- Non sono implementati autenticazione, autorizzazione o un limite complessivo esplicito alla dimensione dei file. Il server accetta al massimo 5.000 blocchi per upload; l'interfaccia usa blocchi da 512 KiB, 1 MiB o 2 MiB in base alla dimensione del file.
+- La chiave API copre solo `POST /print`. La pagina web e il percorso di stampa `/jobs` restano accessibili senza chiave. Il server accetta al massimo 5.000 blocchi per upload e non impone un limite totale esplicito in byte.
 - Usa l'applicazione solo in una rete fidata. Prima di esporla su reti non fidate, predisponi controlli di accesso, HTTPS e limiti alle richieste, ad esempio tramite reverse proxy. Docker Compose pubblica la porta HTTP senza limitarla a localhost.
 
 ## Risoluzione dei problemi
+
+- **HTTP 401**. Verifica che il valore di `X-API-Key` coincida con `WEBPRINTER_API_KEY` e che il proxy inoltri l’intestazione. Dopo una modifica a `.env` ricrea il container.
+- **HTTP 409 con `dry_run`**. La simulazione è riuscita. Leggi `detail` o cerca `saved=` nei log per recuperare il PDF.
+- **HTTP 422**. Verifica il campo multipart `file` e usa `true` o `false` per `dry_run`.
 
 - **Backend non pronto / nessuna stampante:** verifica i prerequisiti e le stampanti configurate sul server; su CUPS controlla `lpstat -r`, `lpstat -a` e `lpstat -d`.
 - **Toner non disponibile:** verifica `ipptool` e il supporto IPP della stampante. L'assenza dei livelli non impedisce la stampa.

@@ -1,7 +1,7 @@
 [project]
 name = "webprinter"
 version = "1.4.8"
-description = "Add your description here"
+description = "Print documents from a browser or iOS Shortcuts through CUPS or SumatraPDF."
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [

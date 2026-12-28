@@ -4,8 +4,13 @@ English | [Italiano](README-it.md)
 
 A Python web application built with FastAPI for uploading documents and sending them to printers configured on the server. The interface, currently in Italian, uses HTML, AlpineJS, and HTMX.
 
+> **[1.4.8 upgrade](docs/releases/v1.4.8.md)**
+>
+> WebPrinter ignores `WEBPRINTER_DRY_RUN`. Before testing, add `dry_run=true` to the `POST /print` form or open `/?dry_run=true` in the browser. Omitting the parameter sends the document to the printer.
+
 ## Features
 
+- Direct iOS printing with an optional API key and per-request dry runs.
 - Upload multiple files concurrently (up to three at a time) in chunks, with overall progress and independent removal or preview. A batch supports up to 50 staged files.
 - Accepted formats: `.pdf`, `.txt`, `.md`, `.html`, `.htm`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.bmp`, `.tif`, `.tiff`, `.webp`, `.heic`, `.heif`.
 - Expandable, resizable post-upload preview for images, PDFs, and text; rendering depends on browser support.
@@ -48,7 +53,7 @@ The ready-to-use image is published on [GitHub Container Registry](https://githu
 docker pull ghcr.io/erathaowl/webprinter:latest
 ```
 
-Images are built for `linux/amd64` and `linux/arm64`. You can select a published application version using a tag such as `ghcr.io/erathaowl/webprinter:1.4.7` (without a `v` prefix). The `latest` tag tracks the latest published build from `master`; `sha-<commit>` identifies a specific build. Version tags are updated when the same application version is rebuilt. The container requires an IPP printer reachable from its network, compatible with the CUPS `everywhere` driverless model.
+Images support `linux/amd64` and `linux/arm64`. Pin `ghcr.io/erathaowl/webprinter:1.4.8` to select this release. The release also publishes `v1.4.8` and updates `latest`. Branch builds can publish `sha-<commit>` tags. The container requires a reachable IPP printer compatible with the CUPS `everywhere` driverless model.
 
 ### Docker Compose (recommended)
 
@@ -67,10 +72,12 @@ You need Docker with the Compose plugin.
 
    | Variable | Description |
    | --- | --- |
-   | `WEBPRINTER_IMAGE_TAG` | Published image tag (default: `latest`); use `1.4.7` or a published SHA tag to select a build. |
+   | `WEBPRINTER_IMAGE_TAG` | Published image tag (default: `latest`); use `1.4.8` or a published SHA tag to select a build. |
    | `PRINTER_NAME` | Name of the CUPS queue to create, such as `Office_IPP` (required). |
    | `PRINTER_ADDRESS` | Printer URI, such as `ipp://192.168.1.50/ipp/print` (required). |
    | `APP_PORT` | HTTP port published on the host (default: `8000`). |
+   | `WEBPRINTER_API_KEY` | Value expected in the `X-API-Key` header for `POST /print`. Empty by default. |
+   | `WEBPRINTER_DEBUG` | Enable detailed logging for real jobs as well. Defaults to `false`. |
    | `WEBPRINTER_UPLOAD_TTL_MINUTES` | Minutes before unused uploads expire (default: `60`). |
    | `WEBPRINTER_ARCHIVE_MODE` | `disabled` (default), `opt_in`, `opt_out`, `always`. |
    | `WEBPRINTER_ARCHIVE_DIR` | Permanent archive directory (default: `/app/data/archive`). |
@@ -94,7 +101,7 @@ docker compose up -d
 docker compose logs -f webprinter
 ```
 
-Starting with 1.4.7, the startup log (for example `WebPrinter v1.4.7 starting`), footer and `info.version` in `/openapi.json` use the version from `pyproject.toml`. Installed wheels read their package metadata. Git tags and `WEBPRINTER_VERSION` cannot override it. Publication stops if the release tag differs from the project version. Check the running container directly with `docker compose exec webprinter curl -fsS http://127.0.0.1:8000/ | grep GitHub`.
+Starting with 1.4.7, the startup log (for example `WebPrinter v1.4.8 starting`), footer and `info.version` in `/openapi.json` use the version from `pyproject.toml`. Installed wheels read their package metadata. Git tags and `WEBPRINTER_VERSION` cannot override it. Publication stops if the release tag differs from the project version. Check the running container directly with `docker compose exec webprinter curl -fsS http://127.0.0.1:8000/ | grep GitHub`.
 
 Stop the service with `docker compose down`. The named volume is retained; `docker compose down -v` deletes it and its stored data.
 
@@ -105,12 +112,14 @@ To build locally from a cloned repository, comment out `image:`, uncomment the `
 Alternatively, start the published image without Compose:
 
 ```bash
+# Optional: export WEBPRINTER_API_KEY in the shell before starting Docker.
 docker run -d \
   --name webprinter \
   --restart unless-stopped \
   -p 8000:8000 \
   -e PRINTER_NAME=Office_IPP \
   -e PRINTER_ADDRESS=ipp://192.168.1.50/ipp/print \
+  -e WEBPRINTER_API_KEY \
   -e WEBPRINTER_DATA_DIR=/app/data \
   -v webprinter_data:/app/data \
   ghcr.io/erathaowl/webprinter:latest
@@ -153,6 +162,7 @@ Job status refreshes every **2 seconds** until completion or failure. The monito
    - **Method:** `POST`
    - **Request Body:** **Form**
    - **Add New Field:** add `file` and, if needed, `printer` as shown below.
+   - For the first test, add the text field `dry_run` with value `true`. If a key is required, use HTTPS and add `X-API-Key` under **Headers** only on the request to WebPrinter.
 3. **Show Result** → select the response from **Get Contents of URL**.
 
 | Field | Type | Value | Required or default |
@@ -165,7 +175,9 @@ Job status refreshes every **2 seconds** until completion or failure. The monito
 | `image_mode` | Text | `fit` (entire image) or `fill` (center crop) | `fit` |
 | `dry_run` | Text | `true` to simulate this submission only | `false` |
 
-#### 3. Print
+#### 3. Verify and print
+
+A successful simulation returns HTTP 409 with `status: dry_run`. To print, remove the `dry_run` field or set it to `false`.
 
 Select **one file** or photo, including HEIC, then tap **Share → Print with WebPrinter**. A `queued` response means the server has queued the document, not that printing has finished.
 
@@ -232,7 +244,7 @@ Set these variables in `.env`, then recreate the container with `docker compose 
 
 Supported formats: `pdf`, `txt`, `md`, `html`/`htm`, `png`, `jpg`/`jpeg`, `gif`, `bmp`, `tif`/`tiff`, `webp`, `heic`, `heif`. Leading dots and corresponding MIME types are also accepted. Example: `WEBPRINTER_URL_ALLOWED_TYPES=pdf,image/png` allows only PDFs and PNGs. An empty list or unknown format prevents startup. Use positive integers for sizes and timeouts and non-negative integers for redirects. A blocked type or failed download returns HTTP 400 without queueing the job.
 
-**Security:** enable downloads only on trusted networks. Allowing private networks lets clients initiate requests from the server to internal services. Safari cookies are not forwarded, URLs containing credentials are rejected and HTTPS certificate verification stays enabled. Turn off `WEBPRINTER_DEBUG` after testing: logs can include private URLs.
+**Security:** enable downloads only on trusted networks. Allowing private networks lets clients initiate requests from the server to internal services. Safari cookies are not forwarded, URLs containing credentials are rejected and HTTPS certificate verification stays enabled. Even with `WEBPRINTER_DEBUG=false`, dry runs can write private URLs to logs.
 
 ## Permanent job archives
 
@@ -257,10 +269,14 @@ When `WEBPRINTER_ARCHIVE_EXPIRED_UPLOADS=true` in `opt_out` or `always`, complet
 - Image layout applies only to image files. Images are rendered into temporary A4 PDFs, automatically rotated to match portrait or landscape orientation. Fit leaves a small white margin; Fill crops from the center. Physical edge-to-edge printing still depends on printer margins and driver support. Animated GIFs and WebP files print their first frame; multi-page TIFFs print all frames.
 - Completed uploads expire 60 minutes after upload, regardless of browser activity. Incomplete uploads expire 60 minutes after their last chunk. Cleanup runs on startup and every 5 minutes, including crash-orphaned files. Set `WEBPRINTER_UPLOAD_TTL_MINUTES` to customize the TTL.
 - An `HttpOnly` cookie identifies the browser session. Refreshing or reopening the page restores unexpired uploads. SQLite persists upload metadata, while job status remains in memory. Run one Uvicorn process, without multiple `--workers`. PDF passwords must be reentered after a refresh.
-- Authentication, authorization, and an explicit overall file-size limit are not implemented. The server accepts at most 5,000 chunks per upload; the interface uses 512 KiB, 1 MiB, or 2 MiB chunks depending on file size.
+- API key checks cover only `POST /print`. The web UI and `/jobs` remain accessible without a key. The server accepts at most 5,000 chunks per upload with no explicit total byte limit.
 - Use the application only on a trusted network. Before exposing it to untrusted networks, provide access controls, HTTPS, and request limits, for example through a reverse proxy. Docker Compose publishes the HTTP port without restricting it to localhost.
 
 ## Troubleshooting
+
+- **HTTP 401**. Check that `X-API-Key` matches `WEBPRINTER_API_KEY` and the proxy forwards the header. Recreate the container after changing `.env`.
+- **HTTP 409 with `dry_run`**. The simulation succeeded. Read `detail` or look for `saved=` in the logs to locate the PDF.
+- **HTTP 422**. Check the multipart `file` field and use `true` or `false` for `dry_run`.
 
 - **Backend not ready / no printers:** check the requirements and printers configured on the server; for CUPS, check `lpstat -r`, `lpstat -a`, and `lpstat -d`.
 - **Toner unavailable:** check `ipptool` and the printer's IPP support. Missing toner levels do not prevent printing.
