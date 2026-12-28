@@ -346,9 +346,8 @@ def test_pdf_password_flag_defaults_off():
 def test_dry_run_archive(archive_service, monkeypatch, tmp_path):
     client, _, executor, configure = archive_service
     manager = configure("always")
-    monkeypatch.setattr(application, "DRY_RUN", True)
     monkeypatch.setattr(application, "DRY_RUN_DIR", tmp_path)
-    result = client.post("/print", files={"file": ("note.txt", b"hello")}, data={"printer": "TestPrinter"})
+    result = client.post("/print", files={"file": ("note.txt", b"hello")}, data={"printer": "TestPrinter", "dry_run": "true"})
     assert result.status_code == 409
     report = json.loads(next(manager.config.directory.glob("jobs/*/report.json")).read_text())
     assert report["status"] == report["files"][0]["status"] == "dry_run"

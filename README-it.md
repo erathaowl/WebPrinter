@@ -163,6 +163,7 @@ Lo stato del job viene aggiornato ogni **2 secondi**, fino al completamento o al
 | `color_mode` | Testo | `bw` (bianco e nero) o `color` (colore) | `bw` |
 | `duplex` | Testo | `true` (fronte-retro) o `false` (solo fronte) | `false` |
 | `image_mode` | Testo | `fit` (adatta) o `fill` (riempi e ritaglia) | `fit` |
+| `dry_run` | Testo | `true` per simulare solo questo invio | `false` |
 
 #### 3. Stampa
 
@@ -179,20 +180,32 @@ Safari può condividere la pagina HTML del visualizzatore anziché il PDF. Per i
 3. Per la prima prova aggiungi **Visualizzazione rapida** di `Documento`: verifica che sia il PDF e non una pagina di accesso. Se richiede autenticazione, salva il PDF nell’app File e usa il comando originale.
 4. Mantieni l’URL del server e la seconda azione **Ottieni contenuti dell’URL** (`POST`, **Modulo**). Nel campo `file` di tipo **File** scegli `Documento`, non **Input comando rapido** né l’URL. Mostra il risultato della **POST**.
 
+### Chiave API facoltativa
+
+Per richiedere una chiave su `POST /print`, imposta `WEBPRINTER_API_KEY` in `.env`. Con un Compose personalizzato aggiungi `WEBPRINTER_API_KEY: "${WEBPRINTER_API_KEY:-}"` a `services.webprinter.environment` e ricrea il container. Se la variabile è vuota o assente, l’endpoint rimane accessibile senza chiave.
+
+In Comandi Rapidi apri **Ottieni contenuti dell’URL → Intestazioni** e aggiungi `X-API-Key` con il valore configurato sul server. Usa HTTPS. Con una chiave configurata, se l’intestazione manca o è errata ricevi HTTP 401 anche in simulazione. La chiave protegge solo `/print`. La pagina web, `/jobs` e gli upload restano accessibili dalla rete, quindi limita l’accesso al servizio.
+
 ### Simulazione di stampa da iOS e dal web
 
-Dalla versione 1.4.6 puoi impostare `WEBPRINTER_DRY_RUN=true` nel file `.env` del Compose incluso. Se usi un Compose personalizzato, aggiungi `WEBPRINTER_DRY_RUN: "true"` a `services.webprinter.environment`. Il valore predefinito è `false`. Mantieni la configurazione della stampante e attendi che finiscano i lavori attivi prima di ricreare il container.
+Con la versione 1.4.8 rimuovi `WEBPRINTER_DRY_RUN` dal Compose. La vecchia variabile viene ignorata. Senza il parametro di simulazione la stampa è reale.
+
+- Su iOS aggiungi il campo di testo `dry_run` con valore `true` al modulo multipart di `POST /print`. Vale solo per quella richiesta.
+- Nel browser apri `/?dry_run=true`. La pagina mostra un avviso e il pulsante **Simula stampa**. Tutti i documenti inviati da quella pagina vengono simulati. Apri `/` per stampare normalmente, anche in un’altra scheda.
+- Puoi usare anche `dryrun=1` in entrambi i casi.
+
+Esempio con chiave configurata nella shell e sul server.
 
 ```sh
-docker compose up -d --force-recreate webprinter
-docker logs -f webprinter
+curl -i -H "X-API-Key: $WEBPRINTER_API_KEY" -F dry_run=true -F file=@sample.pdf https://printer.example.org/print
+docker compose logs -f webprinter
 ```
 
-La simulazione vale per **tutti i client**. WebPrinter verifica la stampante, scarica e controlla i documenti e prepara il PDF come per la stampa normale. Salva il PDF destinato al backend in `/tmp/webprinter-dry-run-<id>/<job_id>.pdf` senza inviarlo alla coda fisica. Copie, colore e fronte/retro sono opzioni della stampante e compaiono nei log. La simulazione attiva automaticamente i log di debug. Con solo `WEBPRINTER_DEBUG=true` la stampa fisica rimane attiva.
+La simulazione richiede la stampante configurata e salva il PDF pronto per la stampa in `/tmp/webprinter-dry-run-<id>/<job_id>.pdf`. I log dettagliati sono sempre attivi per i lavori simulati, anche con `WEBPRINTER_DEBUG=false`. Per gli altri lavori resta valida l’impostazione globale.
 
 `POST /print` attende il salvataggio e risponde con **HTTP 409**, `status: dry_run`, `job_id` e il percorso in `detail`. Il comando rapido può segnalare un errore HTTP previsto. Un errore di conversione o scrittura restituisce 500, mentre restano validi gli errori di verifica e download. In modalità normale la risposta è 202 con stato `queued`. Il web mostra “Simulazione” e gli eventuali report riportano `dry_run`.
 
-Copia il PDF usando il percorso dei log, ad esempio `docker cp webprinter:/tmp/webprinter-dry-run-ABC/123.pdf ./prova.pdf`. I file si accumulano fino alla rimozione manuale o alla ricreazione del container. Proteggi i PDF, anche quelli decifrati, e i log, che possono contenere URL privati e i primi 8 KiB del testo inviato. Al termine imposta entrambe le variabili su `false` e ricrea il container. Gli archivi configurati separatamente mantengono le proprie regole.
+Copia il PDF usando il percorso dei log, ad esempio `docker cp webprinter:/tmp/webprinter-dry-run-ABC/123.pdf ./prova.pdf`. I file si accumulano fino alla rimozione manuale o alla ricreazione del container. Proteggi i PDF, anche quelli decifrati, e i log, che possono contenere URL privati e i primi 8 KiB del testo inviato. Gli archivi configurati separatamente mantengono le proprie regole.
 
 ### Download via URL
 

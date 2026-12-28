@@ -13,6 +13,7 @@ import tempfile
 import tomllib
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from importlib.metadata import version
 from io import BytesIO
@@ -21,7 +22,7 @@ from pathlib import Path
 from threading import Event, Lock, Thread
 from typing import Optional
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from PIL import Image, ImageOps
 from fastapi.staticfiles import StaticFiles
@@ -83,6 +84,7 @@ class PrintJob:
     copies: int
     duplex: bool
     image_mode: str = "fit"
+    dry_run: bool = False
     session_id: str = ""
     archive_path: Optional[Path] = None
     status: str = "queued"
@@ -137,18 +139,14 @@ app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="stat
 COOKIE_NAME = "webprinter_session"
 COOKIE_MAX_AGE = 30 * 24 * 60 * 60
 logger = logging.getLogger("webprinter")
-dry_run_setting = os.getenv("WEBPRINTER_DRY_RUN", "false").strip().lower()
-if dry_run_setting not in {"0", "1", "false", "true", "no", "yes", "off", "on"}:
-    raise ValueError("Invalid WEBPRINTER_DRY_RUN setting")
-DRY_RUN = dry_run_setting in {"1", "true", "yes", "on"}
-DRY_RUN_DIR = Path(tempfile.mkdtemp(prefix="webprinter-dry-run-")) if DRY_RUN else None
-DEBUG_UPLOADS = DRY_RUN or os.getenv("WEBPRINTER_DEBUG", "").lower() in {"1", "true", "yes", "on"}
-if DEBUG_UPLOADS:
-    logger.setLevel(logging.DEBUG)
-    logger.addHandler(logging.StreamHandler())
-    logger.propagate = False
-    if DRY_RUN:
-        logger.warning("Dry run enabled. Printing disabled. PDF directory: %s", DRY_RUN_DIR)
+API_KEY = os.getenv("WEBPRINTER_API_KEY", "")
+DRY_RUN_DIR = Path(tempfile.mkdtemp(prefix="webprinter-dry-run-"))
+DEBUG_UPLOADS = os.getenv("WEBPRINTER_DEBUG", "").lower() in {"1", "true", "yes", "on"}
+dry_run_logging = ContextVar("dry_run_logging", default=False)
+logger.setLevel(logging.DEBUG)
+logger.addFilter(lambda record: record.levelno >= logging.WARNING or DEBUG_UPLOADS or dry_run_logging.get())
+logger.addHandler(logging.StreamHandler())
+logger.propagate = False
 jobs = JobRegistry()
 uploads = UploadRegistry()
 archive_config = ArchiveConfig.from_env()
@@ -219,7 +217,7 @@ def shutdown_executor() -> None:
 
 
 @app.get("/", response_class=HTMLResponse)
-def index(request: Request) -> HTMLResponse:
+def index(request: Request, dry_run: bool = False, dryrun: bool = False) -> HTMLResponse:
     """Render the main page with printer availability information."""
     printers: list[str] = []
     default_printer: Optional[str] = None
@@ -238,6 +236,7 @@ def index(request: Request) -> HTMLResponse:
         headers={"Cache-Control": "no-store"},
         context={
             "version": app.version,
+            "dry_run": dry_run or dryrun,
             "allowed_extensions": sorted(ALLOWED_EXTENSIONS),
             "printers": printers,
             "default_printer": default_printer,
@@ -298,6 +297,7 @@ def create_job(
     image_mode: str = Form("fit"),
     pdf_passwords: str = Form("{}"),
     archive_job: Optional[str] = Form(None),
+    dry_run: bool = Form(False),
 ) -> HTMLResponse:
     """Validate and queue an entire batch with shared print settings."""
     if printer_backend is None:
@@ -306,21 +306,28 @@ def create_job(
             _error_job("sconosciuto", "Backend di stampa non disponibile.", backend_boot_error),
         )
 
+    token = dry_run_logging.set(dry_run)
     try:
         queued_jobs = _queue_jobs(
             request, uploaded_file_id, printer, color_mode, copies, _as_bool(duplex),
-            image_mode, pdf_passwords, _as_bool(archive_job),
+            image_mode, pdf_passwords, _as_bool(archive_job), dry_run=dry_run,
         )
     except (ValueError, PrintBackendError, HTTPException, OSError) as exc:
+        logger.debug("Web print submission rejected: %s", exc, exc_info=True)
         return _render_job(
             request,
             _error_job("Lotto di stampa", "Richiesta non valida.", str(exc)),
         )
+    finally:
+        dry_run_logging.reset(token)
     html = "".join(_render_job(request, job).body.decode("utf-8") for job in queued_jobs)
     return HTMLResponse(html, headers={"HX-Trigger": "print-batch-accepted"})
 
 
-@app.post("/print", status_code=202, responses={409: {"description": "Dry run saved, printing disabled"}})
+@app.post("/print", status_code=202, responses={
+    401: {"description": "Missing or invalid API key"},
+    409: {"description": "Dry run saved, printing disabled"},
+})
 def print_file(
     request: Request,
     response: Response,
@@ -330,8 +337,13 @@ def print_file(
     copies: int = Form(1),
     duplex: bool = Form(False),
     image_mode: str = Form("fit"),
+    dry_run: bool = Form(False),
+    dryrun: bool = Form(False),
+    api_key: str = Header("", alias="X-API-Key"),
 ) -> dict[str, str]:
     """Accept one multipart document without a prior upload or session."""
+    if API_KEY and not secrets.compare_digest(API_KEY.encode(), api_key.encode()):
+        raise HTTPException(401, "Missing or invalid API key.")
     if request.headers.get("sec-fetch-site") == "cross-site":
         raise HTTPException(403, "Cross-site printing is not allowed.")
     if printer_backend is None:
@@ -339,13 +351,16 @@ def print_file(
     if len(file) != 1 or file[0].size == 0:
         raise HTTPException(400, "Send exactly one non-empty file.")
 
+    dry_run = dry_run or dryrun
     upload_id = uuid.uuid4().hex
+    token = dry_run_logging.set(dry_run)
     try:
+        logger.debug("Direct upload=%s dry_run=%s", upload_id, dry_run)
         _stage_document(request, file[0], upload_id)
         (job,) = _queue_jobs(
             request, [upload_id], printer, color_mode, copies, duplex,
             image_mode, pdf_passwords="{}", archive_job=archive_config.default_enabled,
-            synchronous=DRY_RUN,
+            dry_run=dry_run, synchronous=dry_run,
         )
     except ValueError as exc:
         logger.debug("Direct upload=%s rejected: %s", upload_id, exc, exc_info=True)
@@ -354,11 +369,12 @@ def print_file(
         logger.exception("Direct print submission failed")
         raise HTTPException(503, "Unable to submit the print job.") from exc
     finally:
+        dry_run_logging.reset(token)
         # Only rejected uploads remain staged; workers own accepted files.
         rejected = uploads.pop(upload_id, request.state.session_id)
         if rejected:
             _cleanup_file_paths(rejected.stored_path)
-    if DRY_RUN:
+    if dry_run:
         if job.status != "dry_run":
             raise HTTPException(500, "Dry run failed. No document printed.")
         response.status_code = 409
@@ -376,6 +392,7 @@ def _queue_jobs(
     image_mode: str,
     pdf_passwords: str,
     archive_job: bool,
+    dry_run: bool = False,
     synchronous: bool = False,
 ) -> list[PrintJob]:
     """Validate staged documents and transfer them to the print workers."""
@@ -456,6 +473,7 @@ def _queue_jobs(
                 copies=validated_copies,
                 duplex=duplex,
                 image_mode=validated_image_mode,
+                dry_run=dry_run,
                 session_id=request.state.session_id,
                 archive_path=archive_path,
                 status="queued",
@@ -686,6 +704,7 @@ def process_print_job(job_id: str) -> None:
         )
 
     generated_pdf: Optional[Path] = None
+    token = dry_run_logging.set(snapshot.dry_run)
     try:
         source_path = snapshot.stored_path or Path()
         extension = source_path.suffix.lower()
@@ -702,7 +721,7 @@ def process_print_job(job_id: str) -> None:
             color=snapshot.color_mode == "color",
             duplex=snapshot.duplex,
         )
-        if DRY_RUN:
+        if snapshot.dry_run:
             output = DRY_RUN_DIR / f"{job_id}.pdf"
             logger.debug("Dry run job=%s source=%s mode=%s options=%r", job_id, extension, snapshot.image_mode, options)
             try:
@@ -738,6 +757,7 @@ def process_print_job(job_id: str) -> None:
             error=str(exc),
         )
     finally:
+        dry_run_logging.reset(token)
         _cleanup_file_paths(generated_pdf)
         current = jobs.get(job_id)
         if current and current.stored_path and current.stored_path.exists():
@@ -855,7 +875,7 @@ def _stage_document(request: Request, file: UploadFile, upload_id: str) -> None:
     if is_pdf and name.suffix.lower() != ".pdf":
         name = name.with_suffix(".pdf") if name.name else Path("document.pdf")
     filename = _validate_filename(name.name)
-    if DEBUG_UPLOADS and Path(filename).suffix.lower() in TEXT_EXTENSIONS:
+    if (DEBUG_UPLOADS or dry_run_logging.get()) and Path(filename).suffix.lower() in TEXT_EXTENSIONS:
         preview = file.file.read(8192)
         file.file.seek(0)
         logger.debug(

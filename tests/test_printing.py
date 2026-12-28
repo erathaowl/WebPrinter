@@ -684,7 +684,6 @@ def test_printer_monitor_escapes_error_output(service, monkeypatch, tmp_path):
 @pytest.mark.parametrize("name", ["share.txt", "share.html", "share.htm"])
 def test_safari_image_dry_run(service, monkeypatch, tmp_path, name):
     client, backend, queue = service
-    monkeypatch.setattr(application, "DRY_RUN", True)
     monkeypatch.setattr(application, "DRY_RUN_DIR", tmp_path)
     url = "https://example.org/a.png?x=3"
 
@@ -694,7 +693,7 @@ def test_safari_image_dry_run(service, monkeypatch, tmp_path, name):
 
     monkeypatch.setattr(embedded_document, "_request", fetch)
     content = url if name.endswith(".txt") else f"<p>{url}</p>"
-    response = client.post("/print", files={"file": (name, content)})
+    response = client.post("/print", data={"dry_run": "true"}, files={"file": (name, content)})
     assert response.status_code == 409
     assert response.json()["status"] == "dry_run"
     job = application.jobs.get(response.json()["job_id"])
@@ -733,10 +732,9 @@ def test_url_only_rejected_download(service, monkeypatch):
 
 def test_web_dry_run(service, monkeypatch, tmp_path):
     client, backend, queue = service
-    monkeypatch.setattr(application, "DRY_RUN", True)
     monkeypatch.setattr(application, "DRY_RUN_DIR", tmp_path)
     upload(client, "note.txt", b"sample", "dryrun0001")
-    submit(client, ["dryrun0001"])
+    submit(client, ["dryrun0001"], dry_run="true")
     job_id = queue.job_ids[0]
     application.process_print_job(job_id)
     assert not backend.printed
@@ -746,22 +744,109 @@ def test_web_dry_run(service, monkeypatch, tmp_path):
 
 def test_dry_run_write_failure(service, monkeypatch, tmp_path):
     client, backend, queue = service
-    monkeypatch.setattr(application, "DRY_RUN", True)
     monkeypatch.setattr(application, "DRY_RUN_DIR", tmp_path / "missing")
-    result = client.post("/print", files={"file": ("note.txt", b"hello")})
+    result = client.post("/print", data={"dry_run": "1"}, files={"file": ("note.txt", b"hello")})
     assert result.status_code == 500
     assert not backend.printed and not queue.job_ids
 
 
 def test_dry_run_original_pdf(service, monkeypatch, tmp_path):
     client, backend, queue = service
-    monkeypatch.setattr(application, "DRY_RUN", True)
     monkeypatch.setattr(application, "DRY_RUN_DIR", tmp_path)
     stream = io.BytesIO()
     writer = PdfWriter()
     writer.add_blank_page(width=100, height=200)
     writer.write(stream)
-    result = client.post("/print", files={"file": ("sample.pdf", stream.getvalue())})
+    result = client.post("/print", data={"dryrun": "true"}, files={"file": ("sample.pdf", stream.getvalue())})
     assert result.status_code == 409
     assert (tmp_path / f"{result.json()['job_id']}.pdf").read_bytes() == stream.getvalue()
+    assert not backend.printed and not queue.job_ids
+
+
+@pytest.mark.parametrize("query", ["dry_run=true", "dryrun=1"])
+def test_web_mode_is_page_local(service, monkeypatch, query):
+    client, _, _ = service
+    monkeypatch.setattr(application, "API_KEY", "never-render-this")
+    monkeypatch.setattr(application.printer_backend, "default_printer", lambda: "TestPrinter", raising=False)
+    page = client.get("/?" + query).text
+    assert "Simulazione attiva" in page and "Simula stampa" in page
+    assert 'name="dry_run" value="true"' in page
+    assert "never-render-this" not in page
+    normal = client.get("/").text
+    assert "Simulazione attiva" not in normal
+    assert 'name="dry_run" value="false"' in normal
+    assert client.get("/?dry_run=invalid").status_code == 422
+
+
+@pytest.mark.parametrize("headers", [{}, {"X-API-Key": "wrong"}])
+@pytest.mark.parametrize("mode", ["true", "false"])
+def test_print_requires_configured_key_before_processing(service, monkeypatch, headers, mode):
+    client, backend, queue = service
+    monkeypatch.setattr(application, "API_KEY", "expected-key")
+    stage = MagicMock()
+    monkeypatch.setattr(application, "_stage_document", stage)
+    result = client.post("/print", headers=headers, data={"dry_run": mode},
+                         files={"file": ("sample.txt", b"hello")})
+    assert result.status_code == 401
+    stage.assert_not_called()
+    assert not backend.printed and not queue.job_ids
+
+
+def test_key_and_logging_are_scoped_to_single_upload(service, monkeypatch, tmp_path, caplog):
+    client, backend, queue = service
+    monkeypatch.setattr(application, "API_KEY", "test-secret")
+    monkeypatch.setattr(application, "DEBUG_UPLOADS", False)
+    monkeypatch.setattr(application, "DRY_RUN_DIR", tmp_path)
+    monkeypatch.setattr(application.logger, "propagate", True)
+    headers = {"x-api-key": "test-secret"}
+    simulated = client.post("/print", headers=headers, data={"dry_run": "true"},
+                            files={"file": ("test.txt", b"dry content")})
+    assert simulated.status_code == 409
+    assert "dry content" in caplog.text and "Rendering text" in caplog.text
+    assert "saved=" in caplog.text and "test-secret" not in caplog.text
+    caplog.clear()
+    real = client.post("/print", headers=headers, files={"file": ("test.txt", b"real content")})
+    assert real.status_code == 202
+    application.process_print_job(queue.job_ids[0])
+    assert len(backend.printed) == 1
+    assert "real content" not in caplog.text and "Rendering text" not in caplog.text
+
+
+def test_web_worker_keeps_mode_for_each_job(service, monkeypatch, tmp_path, caplog):
+    client, backend, queue = service
+    monkeypatch.setattr(application, "API_KEY", "only-for-direct-print")
+    monkeypatch.setattr(application, "DEBUG_UPLOADS", False)
+    monkeypatch.setattr(application, "DRY_RUN_DIR", tmp_path)
+    monkeypatch.setattr(application.logger, "propagate", True)
+    for identifier, flag in [("simulation1", "true"), ("normal001", "false")]:
+        upload(client, "note.txt", b"sample", identifier)
+        submit(client, [identifier], dry_run=flag)
+    dry, real = queue.job_ids
+    application.process_print_job(dry)
+    application.process_print_job(real)
+    assert (tmp_path / f"{dry}.pdf").exists()
+    assert not (tmp_path / f"{real}.pdf").exists()
+    assert len(backend.printed) == 1
+    assert f"Rendering text job={dry}" in caplog.text
+    assert f"Rendering text job={real}" not in caplog.text
+    assert not application.dry_run_logging.get()
+
+
+def test_invalid_dry_run_never_prints(service):
+    client, backend, queue = service
+    response = client.post("/print", data={"dry_run": "typo"}, files={"file": ("x.txt", b"x")})
+    assert response.status_code == 422
+    assert not backend.printed and not queue.job_ids
+
+
+def test_rejected_dry_run_logs_details_without_leaking_mode(service, monkeypatch, caplog):
+    client, backend, queue = service
+    monkeypatch.setattr(application, "DEBUG_UPLOADS", False)
+    monkeypatch.setattr(application.logger, "propagate", True)
+    files = {"file": ("sample.txt", b"http://example.org/a.png")}
+    assert client.post("/print", data={"dry_run": "true"}, files=files).status_code == 400
+    assert "downloading png" in caplog.text and "rejected" in caplog.text
+    caplog.clear()
+    assert client.post("/print", files=files).status_code == 400
+    assert "downloading png" not in caplog.text and "rejected" not in caplog.text
     assert not backend.printed and not queue.job_ids

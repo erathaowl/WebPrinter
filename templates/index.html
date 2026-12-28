@@ -22,6 +22,13 @@
       <p>Carica più documenti e stampali con le stesse impostazioni.</p>
     </header>
 
+    {% if dry_run %}
+      <section class="alert alert-warn" role="status">
+        <strong>Simulazione attiva.</strong> I PDF verranno salvati sul server senza inviarli alla stampante.
+        <a href="/">Torna alla stampa normale</a>
+      </section>
+    {% endif %}
+
     {% if backend_error %}
       <section class="alert alert-error">
         <strong>Backend non pronto:</strong> {{ backend_error }}
@@ -177,6 +184,7 @@
         <template x-for="file in stagedFiles" :key="'input-' + file.id">
           <input type="hidden" name="uploaded_file_id" :value="file.id">
         </template>
+        <input type="hidden" name="dry_run" value="{{ 'true' if dry_run else 'false' }}">
         <input type="hidden" name="pdf_passwords" :value="pdfPasswords()">
 
         {% if printers|length == 1 %}
@@ -256,7 +264,11 @@
           :disabled="!backendReady || !stagedFiles.length || uploading || sendingPrint || stagedFiles.some(file => file.requiresPassword && !file.password)"
           {% if not printers %}disabled{% endif %}
         >
+          {% if dry_run %}
+          <span>Simula stampa</span>
+          {% else %}
           <span x-text="stagedFiles.length > 1 ? 'Stampa ' + stagedFiles.length + ' file' : 'Invia in stampa'"></span>
+          {% endif %}
         </button>
       </form>
     </section>

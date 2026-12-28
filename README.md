@@ -163,6 +163,7 @@ Job status refreshes every **2 seconds** until completion or failure. The monito
 | `color_mode` | Text | `bw` (black and white) or `color` | `bw` |
 | `duplex` | Text | `true` (double-sided) or `false` (single-sided) | `false` |
 | `image_mode` | Text | `fit` (entire image) or `fill` (center crop) | `fit` |
+| `dry_run` | Text | `true` to simulate this submission only | `false` |
 
 #### 3. Print
 
@@ -179,20 +180,32 @@ Safari may share the HTML viewer instead of the PDF. For direct PDF links, creat
 3. For the first run, add **Quick Look** for `Document` and verify that it is the PDF, not a login page. If authentication is required, save the PDF to Files and use the original shortcut.
 4. Keep the server URL and the second **Get Contents of URL** action (`POST`, **Form**). Set the **File** field `file` to `Document`, not **Shortcut Input** or the URL. Show the **POST** result.
 
+### Optional API key
+
+To require a key on `POST /print`, set `WEBPRINTER_API_KEY` in `.env`. With custom Compose files, add `WEBPRINTER_API_KEY: "${WEBPRINTER_API_KEY:-}"` under `services.webprinter.environment` and recreate the container. An empty or unset variable leaves the endpoint accessible without a key.
+
+In Shortcuts, open **Get Contents of URL → Headers** and set `X-API-Key` to the server's configured value. Use HTTPS. When configured, a missing or incorrect key returns HTTP 401 even for dry runs. The key protects only `/print`. Restrict access to the service since the web UI, `/jobs` and uploads remain accessible over the network.
+
 ### Dry runs for iOS and web printing
 
-Starting with 1.4.6, set `WEBPRINTER_DRY_RUN=true` in the supplied Compose project's `.env`. For custom Compose files add `WEBPRINTER_DRY_RUN: "true"` under `services.webprinter.environment`. The default is `false`. Keep your printer configured and let active jobs finish before recreating the container.
+In version 1.4.8 remove `WEBPRINTER_DRY_RUN` from Compose. The old variable is ignored. Omitting the simulation parameter enables physical printing.
+
+- On iOS add the text field `dry_run` with value `true` to the multipart form for `POST /print`. It applies to that request only.
+- Open `/?dry_run=true` to see the warning and **Simula stampa** button. All files submitted from this page are simulated. Open `/` for regular printing, even in a different tab.
+- Both accept `dryrun=1` as an alias.
+
+Example with the key configured in your shell and on the server.
 
 ```sh
-docker compose up -d --force-recreate webprinter
-docker logs -f webprinter
+curl -i -H "X-API-Key: $WEBPRINTER_API_KEY" -F dry_run=true -F file=@sample.pdf https://printer.example.org/print
+docker compose logs -f webprinter
 ```
 
-Dry runs apply to **all clients**. WebPrinter checks the printer, downloads and validates documents, then prepares the usual print PDF. It saves the backend input in `/tmp/webprinter-dry-run-<id>/<job_id>.pdf` and skips spooler submission. Copies, color and duplex are printer options recorded in the logs. Dry runs automatically enable debug logging. Setting only `WEBPRINTER_DEBUG=true` keeps physical printing enabled.
+Dry runs require a configured printer and save the prepared PDF in `/tmp/webprinter-dry-run-<id>/<job_id>.pdf`. Simulated jobs always produce detailed logs, even with `WEBPRINTER_DEBUG=false`. Other jobs follow the global debug setting.
 
 `POST /print` waits for the file and returns **HTTP 409** with `status: dry_run`, `job_id` and the path in `detail`. Shortcuts may report this as an HTTP error. Rendering or write failures return 500. Validation and download errors retain their usual responses. Normal printing returns 202 with status `queued`. The web UI displays “Simulazione” and enabled archive reports record `dry_run`.
 
-Copy the PDF using the logged path, for example `docker cp webprinter:/tmp/webprinter-dry-run-ABC/123.pdf ./test.pdf`. Files accumulate until manually removed or the container is recreated. Protect the PDFs, including decrypted documents, and the logs, which may contain private URLs and the first 8 KiB of uploaded text. Set both flags to `false` and recreate the container when finished. Separately configured archives retain their own storage policy.
+Copy the PDF using the logged path, for example `docker cp webprinter:/tmp/webprinter-dry-run-ABC/123.pdf ./test.pdf`. Files accumulate until manually removed or the container is recreated. Protect the PDFs, including decrypted documents, and the logs, which may contain private URLs and the first 8 KiB of uploaded text. Separately configured archives retain their own storage policy.
 
 ### Downloading documents by URL
 
