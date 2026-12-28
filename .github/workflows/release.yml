@@ -14,6 +14,8 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.number }}
     steps:
+      - uses: actions/checkout@v4
+
       - name: Validate release tag
         id: version
         shell: bash
@@ -22,7 +24,12 @@ jobs:
             echo "Tag must match vX.Y.Z" >&2
             exit 1
           fi
-          echo "number=$(echo "$GITHUB_REF_NAME" | cut -c2-)" >> "$GITHUB_OUTPUT"
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "Tag $GITHUB_REF_NAME does not match pyproject.toml v$version" >&2
+            exit 1
+          fi
+          echo "number=$version" >> "$GITHUB_OUTPUT"
 
   checks:
     needs: validate
@@ -52,12 +59,6 @@ jobs:
     steps:
       - name: Checkout tag
         uses: actions/checkout@v4
-
-      - name: Set package version from tag
-        env:
-          VERSION: ${{ needs.validate.outputs.version }}
-        run: |
-          sed -i 's/^version = ".*"$/version = "'"$VERSION"'"/' pyproject.toml
 
       - name: Set up uv
         uses: astral-sh/setup-uv@v6
@@ -95,12 +96,6 @@ jobs:
       - name: Checkout tag
         uses: actions/checkout@v4
 
-      - name: Set package version from tag
-        env:
-          VERSION: ${{ needs.validate.outputs.version }}
-        run: |
-          sed -i 's/^version = ".*"$/version = "'"$VERSION"'"/' pyproject.toml
-
       - name: Set image name
         id: image
         run: echo "name=ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
@@ -134,7 +129,6 @@ jobs:
           context: .
           platforms: linux/amd64,linux/arm64/v8
           push: true
-          build-args: WEBPRINTER_VERSION=v${{ needs.validate.outputs.version }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
 

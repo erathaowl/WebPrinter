@@ -48,7 +48,7 @@ L'immagine pronta all'uso è pubblicata su [GitHub Container Registry](https://g
 docker pull ghcr.io/erathaowl/webprinter:latest
 ```
 
-Le immagini sono compilate per `linux/amd64` e `linux/arm64`. Puoi selezionare una versione pubblicata usando un tag come `ghcr.io/erathaowl/webprinter:1.4.6` (senza prefisso `v`). Il tag `latest` segue l'ultima build pubblicata da `master`; `sha-<commit>` identifica una build specifica. I tag di versione vengono aggiornati quando la stessa versione applicativa viene ricompilata. È necessaria una stampante IPP raggiungibile dalla rete del container, compatibile con il modello driverless `everywhere` di CUPS.
+Le immagini sono compilate per `linux/amd64` e `linux/arm64`. Puoi selezionare una versione pubblicata usando un tag come `ghcr.io/erathaowl/webprinter:1.4.7` (senza prefisso `v`). Il tag `latest` segue l'ultima build pubblicata da `master`; `sha-<commit>` identifica una build specifica. I tag di versione vengono aggiornati quando la stessa versione applicativa viene ricompilata. È necessaria una stampante IPP raggiungibile dalla rete del container, compatibile con il modello driverless `everywhere` di CUPS.
 
 ### Docker Compose (consigliato)
 
@@ -67,7 +67,7 @@ Serve Docker con il plugin Compose.
 
    | Variabile | Descrizione |
    | --- | --- |
-   | `WEBPRINTER_IMAGE_TAG` | Tag dell'immagine pubblicata (predefinito: `latest`); usa `1.4.6` o un tag SHA pubblicato per selezionare una build. |
+   | `WEBPRINTER_IMAGE_TAG` | Tag dell'immagine pubblicata (predefinito: `latest`); usa `1.4.7` o un tag SHA pubblicato per selezionare una build. |
    | `PRINTER_NAME` | Nome della coda CUPS da creare, ad esempio `Office_IPP` (obbligatorio). |
    | `PRINTER_ADDRESS` | URI della stampante, ad esempio `ipp://192.168.1.50/ipp/print` (obbligatorio). |
    | `APP_PORT` | Porta HTTP pubblicata sull'host (predefinita: `8000`). |
@@ -93,6 +93,8 @@ docker compose pull
 docker compose up -d
 docker compose logs -f webprinter
 ```
+
+Dalla 1.4.7 il log di avvio (ad esempio `WebPrinter v1.4.7 starting`), il piè di pagina e `info.version` in `/openapi.json` riportano la versione di `pyproject.toml`. Il pacchetto installato la legge dai metadati della wheel. I tag Git e la variabile `WEBPRINTER_VERSION` non la modificano. La pubblicazione si interrompe se il tag di release differisce dalla versione del progetto. Per verificare direttamente il container, esegui `docker compose exec webprinter curl -fsS http://127.0.0.1:8000/ | grep GitHub`.
 
 Arresta il servizio con `docker compose down`. Il volume viene conservato; `docker compose down -v` lo elimina insieme ai dati memorizzati.
 

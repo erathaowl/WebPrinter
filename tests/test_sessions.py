@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import time
+import tomllib
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -101,13 +102,33 @@ def test_session_separation_covers_listing_preview_delete_and_print(browser_serv
     assert owner.get("/uploads").json()["files"] == []
 
 
-def test_footer_shows_image_tag_and_repository(browser_service, monkeypatch):
+def test_version_matches_project_in_footer_and_api(browser_service, monkeypatch):
     client, _ = browser_service
-    monkeypatch.setenv("WEBPRINTER_VERSION", "v2.3.4")
-    monkeypatch.setattr(application.app, "version", application._app_version())
-    footer = client.get("/").text.split("<footer", 1)[1].split("</footer>", 1)[0]
-    assert "v2.3.4" in footer
+    monkeypatch.setenv("WEBPRINTER_VERSION", "v0.0.1")
+    with (application.BASE_DIR / "pyproject.toml").open("rb") as source:
+        expected = "v" + tomllib.load(source)["project"]["version"]
+    assert application._app_version() == expected
+    assert client.get("/openapi.json").json()["info"]["version"] == expected
+    response = client.get("/")
+    assert response.headers["cache-control"] == "no-store"
+    footer = response.text.split("<footer", 1)[1].split("</footer>", 1)[0]
+    assert expected in footer
     assert 'href="https://github.com/erathaowl/WebPrinter"' in footer
+
+
+def test_installed_version(monkeypatch, tmp_path):
+    monkeypatch.setattr(application, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(application, "version", lambda name: "2.3.4")
+    assert application._app_version() == "v2.3.4"
+
+
+def test_startup_logs_version(monkeypatch, caplog):
+    monkeypatch.setattr(application, "cleanup_uploads", lambda: None)
+    monkeypatch.setattr(application, "cleanup_loop", lambda: None)
+    monkeypatch.setattr(application, "cleanup_thread", None)
+    with caplog.at_level("INFO", logger="uvicorn.error"):
+        application.start_upload_cleanup()
+    assert f"WebPrinter {application.app.version} starting" in caplog.text
 
 
 def test_cookie_is_httponly_and_invalid_cookie_gets_replaced(browser_service):

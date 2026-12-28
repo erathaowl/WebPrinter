@@ -9,12 +9,12 @@ import os
 import re
 import secrets
 import shutil
-import subprocess
 import tempfile
+import tomllib
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
-from importlib.metadata import PackageNotFoundError, version
+from importlib.metadata import version
 from io import BytesIO
 from mimetypes import guess_type
 from pathlib import Path
@@ -123,20 +123,12 @@ class JobRegistry:
 
 
 def _app_version() -> str:
-    if image_tag := os.getenv("WEBPRINTER_VERSION"):
-        return image_tag
-    if (BASE_DIR / ".git").exists():
-        try:
-            return subprocess.check_output(
-                ["git", "describe", "--tags", "--match", "v[0-9]*", "--always"],
-                cwd=BASE_DIR, text=True, stderr=subprocess.DEVNULL, timeout=2,
-            ).strip()
-        except (OSError, subprocess.SubprocessError):
-            return "dev"
-    try:
-        return f"v{version('webprinter')}"
-    except PackageNotFoundError:
-        return "dev"
+    """Read the bundled project version, or wheel metadata after installation."""
+    project = BASE_DIR / "pyproject.toml"
+    if project.is_file():
+        with project.open("rb") as source:
+            return f"v{tomllib.load(source)['project']['version']}"
+    return f"v{version('webprinter')}"
 
 
 app = FastAPI(title="WebPrinter", version=_app_version())
@@ -207,6 +199,7 @@ def cleanup_loop() -> None:
 @app.on_event("startup")
 def start_upload_cleanup() -> None:
     global cleanup_thread
+    logging.getLogger("uvicorn.error").info("WebPrinter %s starting", app.version)
     if archive_config.mode != "disabled":
         archives.reconcile_interrupted()
     cleanup_uploads()
@@ -242,6 +235,7 @@ def index(request: Request) -> HTMLResponse:
     return TEMPLATES.TemplateResponse(
         request=request,
         name="index.html",
+        headers={"Cache-Control": "no-store"},
         context={
             "version": app.version,
             "allowed_extensions": sorted(ALLOWED_EXTENSIONS),
