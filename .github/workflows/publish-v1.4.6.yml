@@ -1,0 +1,29 @@
+name: Publish v1.4.6
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/publish-v1.4.6.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Create tested release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+            -f "ref=refs/tags/v1.4.6" -f "sha=d617a60f84ab1018c9d4d528955918a45060ec79"
+
+      - name: Dispatch release workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run release.yml --ref v1.4.6 --repo "$GITHUB_REPOSITORY"
